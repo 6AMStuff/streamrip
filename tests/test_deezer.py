@@ -1,6 +1,7 @@
 import os
 from unittest.mock import Mock, patch
 
+import deezer
 import pytest
 from util import arun
 
@@ -179,6 +180,58 @@ def test_deezer_fallback_is_not_followed_twice(mock_deezer_client):
             arun(mock_deezer_client.get_downloadable("123", quality=2))
 
     assert mock_deezer_client.client.gw.get_track.call_count == 2
+
+
+def test_deezer_geoblocked_fallback_uses_requested_quality(mock_deezer_client):
+    """Unit test: a geoblocked track's fallback is fetched as FLAC, not MP3_128."""
+
+    def gw_get_track(track_id):
+        if track_id == "123":
+            return {
+                "FILESIZE_FLAC": 0,
+                "FILESIZE_MP3_320": 0,
+                "FILESIZE_MP3_128": 2000000,
+                "TRACK_TOKEN": "token_123",
+                "FALLBACK": {"SNG_ID": "456"},
+            }
+        return {
+            "FILESIZE_FLAC": 25000000,
+            "FILESIZE_MP3_320": 5000000,
+            "FILESIZE_MP3_128": 2000000,
+            "TRACK_TOKEN": "token_456",
+        }
+
+    def get_track_url(token, fmt):
+        if token == "token_123":
+            raise deezer.WrongGeolocation("US")
+        return "https://test.flac"
+
+    mock_deezer_client.client.gw.get_track.side_effect = gw_get_track
+    mock_deezer_client.client.get_track_url.side_effect = get_track_url
+
+    with patch.object(mock_deezer_client, "get_session"):
+        downloadable = arun(mock_deezer_client.get_downloadable("123", quality=2))
+
+    assert downloadable.id == "456"
+    assert downloadable.quality == 2
+    assert downloadable.extension == "flac"
+
+
+def test_deezer_no_url_retries_once(mock_deezer_client):
+    """Unit test: a transient missing URL recovers on one retry."""
+    mock_deezer_client.client.gw.get_track.return_value = {
+        "FILESIZE_FLAC": 25000000,
+        "FILESIZE_MP3_320": 5000000,
+        "FILESIZE_MP3_128": 2000000,
+        "TRACK_TOKEN": "test_token",
+    }
+    mock_deezer_client.client.get_track_url.side_effect = [None, "https://test.flac"]
+
+    with patch.object(mock_deezer_client, "get_session"):
+        downloadable = arun(mock_deezer_client.get_downloadable("123", quality=2))
+
+    assert downloadable.quality == 2
+    assert downloadable.extension == "flac"
 
 
 def test_deezer_no_fallback_when_disabled(mock_deezer_client):

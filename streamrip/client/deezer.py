@@ -197,7 +197,9 @@ class DeezerClient(Client):
             )
         except deezer.WrongGeolocation:
             if not is_retry and fallback_id:
-                return await self.get_downloadable(fallback_id, quality, is_retry=True)
+                return await self.get_downloadable(
+                    fallback_id, requested_quality, is_retry=True
+                )
             raise NonStreamableError(
                 "The requested track is not available. This may be due to your country/location.",
             )
@@ -212,6 +214,12 @@ class DeezerClient(Client):
                 )
                 return await self.get_downloadable(
                     fallback_id, requested_quality, is_retry=True
+                )
+
+            if not is_retry:
+                # get_track_url also returns None on transient errors; retry once.
+                return await self.get_downloadable(
+                    item_id, requested_quality, is_retry=True
                 )
 
             raise NonStreamableError(
