@@ -182,10 +182,17 @@ class AlbumMetadata:
         )
 
         # not embedded
-        quality = 2
-        bit_depth = 16
-        sampling_rate = 44100
-        container = "FLAC"
+        max_quality = resp.get("deezer_album_quality")
+        if isinstance(max_quality, int) and max_quality < 2:
+            quality = max_quality
+            bit_depth = None
+            sampling_rate = None
+            container = "MP3"
+        else:
+            quality = 2
+            bit_depth = 16
+            sampling_rate = 44100
+            container = "FLAC"
 
         cover_urls = Covers.from_deezer(resp)
         item_id = str(resp["id"])

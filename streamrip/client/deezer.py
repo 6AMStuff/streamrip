@@ -38,7 +38,7 @@ class DeezerClient(Client):
     source = "deezer"
     max_quality = 2
 
-    SEARCH_MEDIA_TYPES = ("track", "album", "artist", "playlist")
+    SEARCH_MEDIA_TYPES = ("track", "album", "artist", "playlist", "podcast")
 
     def __init__(self, config: Config):
         self.global_config = config
@@ -80,6 +80,8 @@ class DeezerClient(Client):
             "album": self.get_album,
             "playlist": self.get_playlist,
             "artist": self.get_artist,
+            "podcast": self.get_podcast,
+            "show": self.get_podcast,
         }
         getter = getters.get(media_type)
         if getter is None:
@@ -158,7 +160,120 @@ class DeezerClient(Client):
         album_metadata, album_tracks = await self._album_and_tracks(item_id)
         album_metadata["tracks"] = album_tracks
         album_metadata["track_total"] = len(album_tracks)
+        try:
+            gw_tracks = await self._call(self.client.gw.get_album_tracks, item_id)
+            per_track_best: list[int] = []
+            for gw_track in gw_tracks or []:
+                if not isinstance(gw_track, dict):
+                    continue
+                best = 0
+                for q, fmt in (
+                    (2, "FILESIZE_FLAC"),
+                    (1, "FILESIZE_MP3_320"),
+                    (0, "FILESIZE_MP3_128"),
+                ):
+                    try:
+                        size = int(gw_track.get(fmt, 0) or 0)
+                    except (TypeError, ValueError):
+                        size = 0
+                    if size > 0:
+                        best = q
+                        break
+                per_track_best.append(best)
+            if per_track_best:
+                album_metadata["deezer_album_quality"] = min(per_track_best)
+        except Exception as e:
+            logger.debug(f"Could not probe album quality for {item_id}: {e}")
         return album_metadata
+
+    async def get_podcast(self, item_id: str) -> dict:
+        try:
+            show = await self._call(self.client.api.api_call, f"podcast/{item_id}")
+        except Exception as e:
+            raise NonStreamableError(e) from e
+        if not isinstance(show, dict) or "id" not in show:
+            raise NonStreamableError(f"No podcast data for {item_id}")
+        episodes = await self._paginated(
+            lambda sid, index=0, limit=100: self.client.api.api_call(
+                f"podcast/{sid}/episodes", {"index": index, "limit": limit}
+            ),
+            item_id,
+        )
+        return {**show, "tracks": episodes}
+
+    async def get_episode(self, item_id: str) -> dict:
+        try:
+            episode = await self._call(self.client.api.api_call, f"episode/{item_id}")
+        except Exception as e:
+            raise NonStreamableError(e) from e
+        if not isinstance(episode, dict) or "id" not in episode:
+            raise NonStreamableError(f"No episode data for {item_id}")
+        return episode
+
+    async def get_episode_downloadable(
+        self, item_id: str, quality: int = 2
+    ) -> DeezerDownloadable:
+        quality = min(max(quality, 0), self.max_quality)
+        episode = await self.get_episode(item_id)
+        token = episode.get("track_token")
+        if not token:
+            raise NonStreamableError(
+                "Deezer returned no stream token for this episode."
+            )
+
+        quality_map = [(9, "MP3_128"), (3, "MP3_320"), (1, "FLAC")]
+        target = quality
+        url = None
+        while True:
+            _, format_str = quality_map[target]
+            try:
+                url = await self._call(self.client.get_track_url, token, format_str)
+            except deezer.WrongLicense:
+                if self.config.lower_quality_if_not_available and target > 0:
+                    target -= 1
+                    continue
+                raise NonStreamableError(
+                    "Your subscription does not allow the requested quality "
+                    f"{quality} for this episode."
+                ) from None
+            except deezer.DeezerError as e:
+                raise NonStreamableError(
+                    f"Deezer rejected the episode stream token: {e}"
+                ) from e
+            except requests.RequestException as e:
+                raise NonStreamableError(e) from e
+            if url:
+                break
+            if self.config.lower_quality_if_not_available and target > 0:
+                target -= 1
+                continue
+            raise NonStreamableError(
+                "Deezer returned no download URL for this episode."
+            )
+
+        size = 0
+        try:
+            head = await self.session.head(url)
+            head.raise_for_status()
+            size = int(head.headers.get("content-length") or 0)
+        except Exception as e:
+            logger.warning(f"Could not determine episode file size: {e}")
+
+        quality_to_size = [0, 0, 0]
+        quality_to_size[target] = size or 1
+        dl_info: dict = {
+            "quality": target,
+            "quality_to_size": quality_to_size,
+            "id": str(item_id),
+            "url": url,
+        }
+
+        async def refresh_url() -> str:
+            fresh = await self.get_episode_downloadable(item_id, target)
+            return fresh.url
+
+        dl_info["url_refresher"] = refresh_url
+        return DeezerDownloadable(self.session, dl_info)
 
     async def get_playlist(self, item_id: str) -> dict:
         pl_metadata, pl_tracks = await asyncio.gather(
@@ -180,6 +295,16 @@ class DeezerClient(Client):
     async def search(
         self, media_type: str, query: str, limit: int = 200, offset: int = 0
     ) -> list[dict]:
+        try:
+            return await self._search(media_type, query, limit=limit, offset=offset)
+        except NonStreamableError:
+            raise
+        except Exception as e:
+            raise NonStreamableError(e) from e
+
+    async def _search(
+        self, media_type: str, query: str, limit: int, offset: int
+    ) -> list[dict]:
         if media_type == "featured":
             return await self._search_featured(query, limit=limit, offset=offset)
         if media_type not in self.SEARCH_MEDIA_TYPES:
@@ -187,7 +312,15 @@ class DeezerClient(Client):
                 f"Search by {media_type!r} is not supported on deezer"
             )
 
-        search_function = getattr(self.client.api, f"search_{media_type}")
+        if media_type == "podcast":
+
+            def search_function(query, index=0, limit=25):  # type: ignore[no-redef]
+                return self.client.api.api_call(
+                    "search/podcast", {"q": query, "index": index, "limit": limit}
+                )
+
+        else:
+            search_function = getattr(self.client.api, f"search_{media_type}")
         data: list = []
         total = None
         index = offset

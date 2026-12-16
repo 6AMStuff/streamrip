@@ -45,6 +45,12 @@ class Client(ABC):
     async def get_downloadable(self, item: str, quality: int) -> Downloadable:
         raise NotImplementedError
 
+    async def get_episode(self, item: str) -> dict:
+        raise NotImplementedError(f"{self.source} does not support podcast episodes")
+
+    async def get_episode_downloadable(self, item: str, quality: int) -> Downloadable:
+        raise NotImplementedError(f"{self.source} does not support podcast episodes")
+
     @staticmethod
     def get_rate_limiter(
         requests_per_min: int,

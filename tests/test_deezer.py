@@ -1,5 +1,5 @@
 import os
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import deezer
 import httpx2
@@ -709,3 +709,165 @@ def test_deezer_fallback_actually_occurred(deezer_client):
     assert downloadable.url.startswith("https://")
     assert downloadable._size > 0, "Downloadable should have a valid file size"
     assert downloadable.extension == "mp3", "MP3_320 should have .mp3 extension"
+
+
+# ===== PODCAST / EPISODE =====
+
+
+def _episode_show():
+    return {"id": 123, "title": "The Show", "type": "podcast"}
+
+
+def _episode(ep_id=9, **overrides):
+    ep = {
+        "id": ep_id,
+        "title": "Episode One",
+        "duration": 1800,
+        "release_date": "2024-01-02",
+        "picture": "http://x/p.jpg",
+        "picture_small": "http://x/ps.jpg",
+        "picture_medium": "http://x/pm.jpg",
+        "picture_big": "http://x/pb.jpg",
+        "picture_xl": "http://x/pxl.jpg",
+        "type": "episode",
+    }
+    ep.update(overrides)
+    return ep
+
+
+def test_deezer_podcast_metadata_lists_episodes(mock_deezer_client):
+    """Unit test: show/podcast ids resolve to a title + episode list."""
+
+    def api_call(method, args=None):
+        if method == "podcast/123":
+            return _episode_show()
+        if method == "podcast/123/episodes":
+            return {"data": [_episode(9), _episode(10)], "total": 2}
+        raise AssertionError(method)
+
+    mock_deezer_client.client.api.api_call.side_effect = api_call
+
+    for media_type in ("podcast", "show"):
+        resp = arun(mock_deezer_client.get_metadata("123", media_type))
+        assert resp["title"] == "The Show"
+        assert [t["id"] for t in resp["tracks"]] == [9, 10]
+
+
+def test_deezer_podcast_search_and_summaries(mock_deezer_client):
+    """Unit test: podcast search pages become PodcastSummary results."""
+
+    def api_call(method, args=None):
+        assert method == "search/podcast"
+        return {"data": [{"id": 5, "title": "News Show"}], "total": 1}
+
+    mock_deezer_client.client.api.api_call.side_effect = api_call
+
+    pages = arun(mock_deezer_client.search("podcast", "news", limit=5))
+    results = SearchResults.from_pages("deezer", "podcast", pages)
+
+    assert results.results[0].media_type() == "podcast"
+    assert results.results[0].id == "5"
+
+
+def test_deezer_episode_downloadable_uses_episode_token(mock_deezer_client):
+    """Unit test: episodes download via /episode token, never the track/GW path."""
+    head_response = Mock()
+    head_response.headers = {"content-length": "12345"}
+    mock_deezer_client.session = Mock()
+    mock_deezer_client.session.head = AsyncMock(return_value=head_response)
+    mock_deezer_client.client.api.api_call.return_value = {
+        **_episode(9),
+        "track_token": "ep_token",
+        "podcast": _episode_show(),
+    }
+    mock_deezer_client.client.get_track_url.return_value = (
+        "https://cdnt-stream.dzcdn.net/media/1/x/9/ep.mp3"
+    )
+
+    downloadable = arun(mock_deezer_client.get_episode_downloadable("9", quality=1))
+
+    assert downloadable.id == "9"
+    assert downloadable.quality == 1
+    assert downloadable._size == 12345
+    mock_deezer_client.client.gw.get_track.assert_not_called()
+
+
+def test_deezer_episode_token_rejected_is_non_streamable(mock_deezer_client):
+    """Unit test: a license-bound token rejection fails cleanly, no wrong-song fallback."""
+    mock_deezer_client.client.api.api_call.return_value = {
+        **_episode(9),
+        "track_token": "ep_token",
+        "podcast": _episode_show(),
+    }
+    mock_deezer_client.client.get_track_url.side_effect = deezer.DeezerError(
+        '{"data": [{"errors": [{"code": 2004}]}]}'
+    )
+
+    with pytest.raises(NonStreamableError, match="episode"):
+        arun(mock_deezer_client.get_episode_downloadable("9", quality=1))
+
+
+def test_deezer_album_max_quality_probed_from_gw(mock_deezer_client):
+    """Unit test: MP3-only albums are labelled MP3, FLAC albums FLAC."""
+    mock_deezer_client.client.api.get_album.return_value = {
+        "id": 9,
+        "title": "AL",
+        "tracks": {"data": [{"id": 1}]},
+        "genres": {"data": []},
+        "release_date": "2020-01-01",
+        "contributors": [{"name": "A", "type": "artist"}],
+        "cover_xl": "http://x/xl",
+        "cover_big": "http://x/b",
+        "cover_medium": "http://x/m",
+        "cover_small": "http://x/s",
+    }
+    mock_deezer_client.client.api.get_album_tracks.return_value = {
+        "total": 1,
+        "data": [{"id": 1, "disk_number": 1}],
+    }
+
+    from streamrip.metadata import AlbumMetadata
+
+    mock_deezer_client.client.gw.get_album_tracks.return_value = [
+        {"FILESIZE_FLAC": "0", "FILESIZE_MP3_320": "5000", "FILESIZE_MP3_128": "2000"}
+    ]
+    album = arun(mock_deezer_client.get_album("9"))
+    meta = AlbumMetadata.from_album_resp(album, "deezer")
+    assert meta.info.container == "MP3"
+    assert meta.info.bit_depth is None
+
+    mock_deezer_client.client.gw.get_album_tracks.return_value = [
+        {
+            "FILESIZE_FLAC": "25000000",
+            "FILESIZE_MP3_320": "5000",
+            "FILESIZE_MP3_128": "2000",
+        }
+    ]
+    mock_deezer_client._album_cache.clear()
+    album = arun(mock_deezer_client.get_album("9"))
+    meta = AlbumMetadata.from_album_resp(album, "deezer")
+    assert meta.info.container == "FLAC"
+    assert meta.info.bit_depth == 16
+
+    # Mixed album (one FLAC track, one MP3-only): label must not claim FLAC.
+    mock_deezer_client.client.gw.get_album_tracks.return_value = [
+        {"FILESIZE_FLAC": "25000000", "FILESIZE_MP3_320": "5000"},
+        {"FILESIZE_FLAC": "0", "FILESIZE_MP3_320": "5000"},
+    ]
+    mock_deezer_client._album_cache.clear()
+    album = arun(mock_deezer_client.get_album("9"))
+    meta = AlbumMetadata.from_album_resp(album, "deezer")
+    assert meta.info.container == "MP3"
+
+
+def test_deezer_search_api_error_is_non_streamable(mock_deezer_client):
+    """Unit test: malformed/failed search responses fail cleanly, not with tracebacks."""
+    mock_deezer_client.client.api.search_track.side_effect = ValueError("not json")
+    with pytest.raises(NonStreamableError):
+        arun(mock_deezer_client.search("track", "x"))
+
+    mock_deezer_client.client.api.get_editorial_selection.side_effect = ValueError(
+        "not json"
+    )
+    with pytest.raises(NonStreamableError):
+        arun(mock_deezer_client.search("featured", "selection"))

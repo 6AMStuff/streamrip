@@ -228,6 +228,27 @@ class PlaylistSummary(Summary):
 
 
 @dataclass(slots=True)
+class PodcastSummary(Summary):
+    id: str
+    name: str
+
+    def media_type(self):
+        return "podcast"
+
+    def summarize(self) -> str:
+        return clean(self.name)
+
+    def preview(self) -> str:
+        return f"Podcast\n\nID: {self.id}"
+
+    @classmethod
+    def from_item(cls, item: dict):
+        id = str(item["id"])
+        name = item.get("title") or item.get("name") or "Unknown"
+        return cls(id, name.strip())
+
+
+@dataclass(slots=True)
 class SearchResults:
     results: list[Summary]
 
@@ -265,6 +286,8 @@ class SearchResults:
             summary_type = ArtistSummary
         elif media_type == "playlist":
             summary_type = PlaylistSummary
+        elif media_type == "podcast":
+            summary_type = PodcastSummary
         else:
             raise ValueError(f"invalid media type {media_type}")
 
