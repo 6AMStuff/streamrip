@@ -45,7 +45,7 @@ class DeezerClient(Client):
         arl = self.config.arl
         if not arl:
             raise MissingCredentialsError
-        success = self.client.login_via_arl(arl)
+        success = await asyncio.to_thread(self.client.login_via_arl, arl)
         if not success:
             raise AuthenticationError
         self.logged_in = True
@@ -140,13 +140,20 @@ class DeezerClient(Client):
                     search_function = self.client.api.get_editorial_releases
             except AttributeError:
                 raise Exception(f'Invalid editorical selection "{query}"')
-            response = search_function(0, index=offset, limit=limit)
+            response = await asyncio.to_thread(
+                search_function, 0, index=offset, limit=limit
+            )
         else:
             try:
                 search_function = getattr(self.client.api, f"search_{media_type}")
             except AttributeError:
                 raise Exception(f"Invalid media type {media_type}")
-            response = search_function(query, index=offset, limit=limit)  # type: ignore
+            response = await asyncio.to_thread(
+                search_function,
+                query,
+                index=offset,
+                limit=limit,  # type: ignore
+            )
         if response.get("data"):
             return [response]
         return []
