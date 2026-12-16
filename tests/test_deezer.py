@@ -260,6 +260,20 @@ def test_deezer_no_fallback_when_disabled(mock_deezer_client):
             arun(mock_deezer_client.get_downloadable("123", quality=2))
 
 
+def test_deezer_editorial_search_uses_genre_zero(mock_deezer_client):
+    """Unit test: selection name is not passed as the genre argument."""
+    mock_deezer_client.client.api.get_editorial_releases.return_value = {
+        "data": [{"id": 1}]
+    }
+
+    pages = arun(mock_deezer_client.search("featured", "", limit=5))
+
+    assert pages == [{"data": [{"id": 1}]}]
+    mock_deezer_client.client.api.get_editorial_releases.assert_called_once_with(
+        0, index=0, limit=5
+    )
+
+
 def test_deezer_search_with_total_but_no_data_is_empty(mock_deezer_client):
     """Unit test: Deezer can return total > 0 with data == []."""
     mock_deezer_client.client.api.search_track.return_value = {"total": 285, "data": []}

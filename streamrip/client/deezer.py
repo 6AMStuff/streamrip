@@ -128,13 +128,13 @@ class DeezerClient(Client):
                     search_function = self.client.api.get_editorial_releases
             except AttributeError:
                 raise Exception(f'Invalid editorical selection "{query}"')
+            response = search_function(0, index=offset, limit=limit)
         else:
             try:
                 search_function = getattr(self.client.api, f"search_{media_type}")
             except AttributeError:
                 raise Exception(f"Invalid media type {media_type}")
-
-        response = search_function(query, index=offset, limit=limit)  # type: ignore
+            response = search_function(query, index=offset, limit=limit)  # type: ignore
         if response.get("data"):
             return [response]
         return []
