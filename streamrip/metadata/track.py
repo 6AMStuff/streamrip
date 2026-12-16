@@ -217,6 +217,22 @@ class TrackMetadata:
             lyrics=lyrics,
         )
 
+    def apply_downloadable_quality(self, quality: int) -> None:
+        self.info.quality = quality
+        if quality >= 2:
+            self.info.bit_depth = 16
+            self.info.sampling_rate = 44.1
+            self.album.info.container = "FLAC"
+            self.album.info.bit_depth = 16
+            self.album.info.sampling_rate = 44100
+        else:
+            self.info.bit_depth = None
+            self.info.sampling_rate = None
+            self.album.info.container = "MP3"
+            self.album.info.bit_depth = None
+            self.album.info.sampling_rate = None
+        self.album.info.quality = quality
+
     @classmethod
     def from_resp(cls, album: AlbumMetadata, source, resp) -> TrackMetadata | None:
         if source == "qobuz":

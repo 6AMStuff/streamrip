@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 import deezer
 import httpx2
 import pytest
+import requests
 from Cryptodome.Cipher import Blowfish
 from util import arun
 
@@ -11,6 +12,7 @@ from streamrip.client.deezer import DeezerClient
 from streamrip.client.downloadable import DeezerDownloadable
 from streamrip.config import Config
 from streamrip.exceptions import NonStreamableError
+from streamrip.metadata import SearchResults
 
 
 @pytest.fixture(scope="session")
@@ -307,16 +309,20 @@ def test_deezer_playlist_tracks_are_paginated(mock_deezer_client):
 
 
 def test_deezer_editorial_search_uses_genre_zero(mock_deezer_client):
-    """Unit test: selection name is not passed as the genre argument."""
-    mock_deezer_client.client.api.get_editorial_releases.return_value = {
+    """Unit test: genre id 0 is passed, not the selection name.
+
+    The empty-query default uses the selection feed because the
+    releases endpoint returns no data for any genre.
+    """
+    mock_deezer_client.client.api.get_editorial_selection.return_value = {
         "data": [{"id": 1}]
     }
 
     pages = arun(mock_deezer_client.search("featured", "", limit=5))
 
     assert pages == [{"data": [{"id": 1}]}]
-    mock_deezer_client.client.api.get_editorial_releases.assert_called_once_with(
-        0, index=0, limit=5
+    mock_deezer_client.client.api.get_editorial_selection.assert_called_once_with(
+        0, index=0, limit=10
     )
 
 
@@ -405,6 +411,280 @@ def test_deezer_encrypted_download_roundtrips(tmp_path):
 
     assert len(requests_seen) == 1
     assert open(path, "rb").read() == plain
+
+
+def _gw_track(**overrides):
+    info = {
+        "FILESIZE_FLAC": 25000000,
+        "FILESIZE_MP3_320": 5000000,
+        "FILESIZE_MP3_128": 2000000,
+        "TRACK_TOKEN": "test_token",
+    }
+    info.update(overrides)
+    return info
+
+
+def test_deezer_unknown_media_type_is_non_streamable(mock_deezer_client):
+    """Unit test: label/video/etc must not crash resolve with a generic Exception."""
+    for media_type in ("label", "video", "podcast", "show", "user", ""):
+        with pytest.raises(NonStreamableError):
+            arun(mock_deezer_client.get_metadata("123", media_type))
+
+
+def test_deezer_wrong_license_falls_back_to_lower_quality(mock_deezer_client):
+    """Unit test: no HiFi license + quality fallback enabled means MP3_320, not failure."""
+    mock_deezer_client.client.gw.get_track.return_value = _gw_track()
+
+    def get_url(token, fmt):
+        if fmt == "FLAC":
+            raise deezer.WrongLicense(fmt)
+        return "https://test.mp3"
+
+    mock_deezer_client.client.get_track_url.side_effect = get_url
+
+    downloadable = arun(mock_deezer_client.get_downloadable("123", quality=2))
+
+    assert downloadable.quality == 1
+    assert downloadable.extension == "mp3"
+
+
+def test_deezer_wrong_license_raises_when_fallback_disabled(mock_deezer_client):
+    """Unit test: license failure respects lower_quality_if_not_available=False."""
+    mock_deezer_client.config.lower_quality_if_not_available = False
+    mock_deezer_client.client.gw.get_track.return_value = _gw_track()
+    mock_deezer_client.client.get_track_url.side_effect = deezer.WrongLicense("FLAC")
+
+    with pytest.raises(NonStreamableError, match="subscription"):
+        arun(mock_deezer_client.get_downloadable("123", quality=2))
+
+
+def test_deezer_generic_deezer_error_becomes_non_streamable(mock_deezer_client):
+    """Unit test: non-license/geo DeezerErrors must not crash resolve."""
+    mock_deezer_client.client.gw.get_track.return_value = _gw_track()
+    mock_deezer_client.client.get_track_url.side_effect = deezer.DeezerError("boom")
+
+    with pytest.raises(NonStreamableError):
+        arun(mock_deezer_client.get_downloadable("123", quality=2))
+
+
+def test_deezer_generic_error_follows_fallback_track(mock_deezer_client):
+    """Unit test: a generic media error on the original recovers via FALLBACK."""
+
+    def get_track(track_id):
+        if track_id == "123":
+            return _gw_track(FALLBACK={"SNG_ID": "456"})
+        return _gw_track()
+
+    def get_url(token, fmt):
+        raise deezer.DeezerError("boom")
+
+    mock_deezer_client.client.gw.get_track.side_effect = get_track
+    mock_deezer_client.client.get_track_url.side_effect = get_url
+    # Fallback attempt must also not crash with a raw DeezerError.
+    with pytest.raises(NonStreamableError):
+        arun(mock_deezer_client.get_downloadable("123", quality=2))
+
+
+def test_deezer_connection_error_becomes_non_streamable(mock_deezer_client):
+    """Unit test: transport failures from get_track_url become NonStreamableError."""
+    mock_deezer_client.client.gw.get_track.return_value = _gw_track()
+    mock_deezer_client.client.get_track_url.side_effect = requests.ConnectionError(
+        "boom"
+    )
+
+    with pytest.raises(NonStreamableError):
+        arun(mock_deezer_client.get_downloadable("123", quality=2))
+
+
+def test_deezer_fallback_track_tried_when_quality_fallback_disabled(
+    mock_deezer_client,
+):
+    """Unit test: exact quality missing on original but present on FALLBACK track."""
+    mock_deezer_client.config.lower_quality_if_not_available = False
+
+    def get_track(track_id):
+        if track_id == "123":
+            return _gw_track(
+                FILESIZE_FLAC=0,
+                FALLBACK={"SNG_ID": "456"},
+            )
+        return _gw_track()
+
+    mock_deezer_client.client.gw.get_track.side_effect = get_track
+    mock_deezer_client.client.get_track_url.return_value = "https://test.flac"
+
+    downloadable = arun(mock_deezer_client.get_downloadable("123", quality=2))
+
+    assert downloadable.id == "456"
+    assert downloadable.quality == 2
+
+
+def test_deezer_search_paginates_beyond_100(mock_deezer_client):
+    """Unit test: limit=250 must page through the API cap of 100 instead of truncating."""
+
+    def search_page(query, index=0, limit=25):
+        n = min(100, 250 - index)
+        return {
+            "total": 250,
+            "data": [{"id": index + i} for i in range(n)],
+        }
+
+    mock_deezer_client.client.api.search_track.side_effect = search_page
+
+    pages = arun(mock_deezer_client.search("track", "x", limit=250))
+
+    assert len(pages) == 1
+    assert len(pages[0]["data"]) == 250
+    assert pages[0]["data"][0]["id"] == 0
+    assert pages[0]["data"][-1]["id"] == 249
+
+
+def test_deezer_search_unsupported_media_type_is_non_streamable(mock_deezer_client):
+    """Unit test: search types with no summary/client support fail cleanly."""
+    for media_type in ("label", "user", "radio", "bogus"):
+        with pytest.raises(NonStreamableError):
+            arun(mock_deezer_client.search(media_type, "x"))
+
+
+def test_deezer_featured_selection_respects_limit_and_offset(mock_deezer_client):
+    """Unit test: the selection endpoint ignores limit/offset, so slice client-side."""
+    mock_deezer_client.client.api.get_editorial_selection.return_value = {
+        "data": [{"id": i} for i in range(10)]
+    }
+
+    pages = arun(mock_deezer_client.search("featured", "selection", limit=3))
+
+    assert [d["id"] for d in pages[0]["data"]] == [0, 1, 2]
+
+    pages = arun(mock_deezer_client.search("featured", "selection", limit=3, offset=8))
+
+    assert [d["id"] for d in pages[0]["data"]] == [8, 9]
+
+
+def test_deezer_featured_empty_query_uses_selection(mock_deezer_client):
+    """Unit test: releases endpoint is dead (always empty); default to selection."""
+    mock_deezer_client.client.api.get_editorial_releases.return_value = {
+        "data": [],
+        "total": 0,
+    }
+    mock_deezer_client.client.api.get_editorial_selection.return_value = {
+        "data": [{"id": 7}]
+    }
+
+    pages = arun(mock_deezer_client.search("featured", "", limit=5))
+
+    assert [d["id"] for d in pages[0]["data"]] == [7]
+    mock_deezer_client.client.api.get_editorial_selection.assert_called_once()
+
+
+def test_deezer_featured_charts_search_results_are_typed(mock_deezer_client):
+    """Unit test: charts sections become typed summaries incl. per-item media_type."""
+    mock_deezer_client.client.api.get_editorial_charts.return_value = {
+        "tracks": {"data": [{"id": 1, "title": "T", "artist": {"name": "A"}}]},
+        "albums": {"data": [{"id": 2, "title": "AL", "artist": {"name": "A"}}]},
+        "artists": {"data": [{"id": 3, "name": "A"}]},
+        "playlists": {"data": [{"id": 4, "title": "P", "nb_tracks": 9}]},
+        "podcasts": {"data": [{"id": 5, "title": "Pod"}]},
+    }
+
+    pages = arun(mock_deezer_client.search("featured", "charts", limit=5))
+    results = SearchResults.from_pages("deezer", "featured", pages)
+
+    assert [r.media_type() for r in results.results] == [
+        "track",
+        "album",
+        "artist",
+        "playlist",
+    ]
+    assert [r.id for r in results.results] == ["1", "2", "3", "4"]
+
+
+def test_deezer_featured_selection_results_are_albums():
+    """Unit test: selection items summarize as albums, not an invalid-media-type crash."""
+    pages = [{"data": [{"id": 9, "title": "AL", "artist": {"name": "A"}}]}]
+
+    results = SearchResults.from_pages("deezer", "featured", pages)
+
+    assert results.results[0].media_type() == "album"
+    assert results.results[0].id == "9"
+
+
+def test_deezer_get_track_without_album_returns_item(mock_deezer_client):
+    """Unit test: a track response without an album dict must not KeyError."""
+    mock_deezer_client.client.api.get_track.return_value = {"id": 1, "title": "T"}
+
+    item = arun(mock_deezer_client.get_track("1"))
+
+    assert item["id"] == 1
+
+
+def test_deezer_album_fetch_is_cached_across_tracks(mock_deezer_client):
+    """Unit test: resolving many tracks of one album fetches album data once."""
+    mock_deezer_client.client.api.get_track.return_value = {
+        "id": 1,
+        "album": {"id": 9},
+    }
+    mock_deezer_client.client.api.get_album.return_value = {"id": 9, "title": "AL"}
+    mock_deezer_client.client.api.get_album_tracks.return_value = {
+        "total": 2,
+        "data": [{"id": 1}, {"id": 2}],
+    }
+
+    arun(mock_deezer_client.get_track("1"))
+    arun(mock_deezer_client.get_track("2"))
+
+    assert mock_deezer_client.client.api.get_album.call_count == 1
+    assert mock_deezer_client.client.api.get_album_tracks.call_count == 1
+
+
+def test_deezer_paginated_stops_when_api_repeats_page(mock_deezer_client):
+    """Unit test: an API that ignores index must not loop forever duplicating a page."""
+
+    def page(item_id, index=0, limit=100):
+        if index > 400:
+            raise RuntimeError("pagination did not stop")
+        return {"data": [{"id": i} for i in range(100)]}
+
+    mock_deezer_client.client.api.get_playlist_tracks.side_effect = page
+    mock_deezer_client.client.api.get_playlist.return_value = {"id": "9"}
+
+    playlist = arun(mock_deezer_client.get_playlist("9"))
+
+    assert len(playlist["tracks"]) == 100
+
+
+def test_deezer_downloadable_refreshes_expired_url(tmp_path):
+    """Unit test: a 403 from an expired signed URL fetches a fresh URL once."""
+    content = b"x" * 30000
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx2.Response(403, content=b"expired")
+        return httpx2.Response(200, content=content)
+
+    refreshed_urls = []
+
+    async def refresher():
+        refreshed_urls.append("https://example.com/song.mp3")
+        return "https://example.com/song.mp3"
+
+    session = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    info = {
+        "url": "https://example.com/song.mp3",
+        "quality": 1,
+        "quality_to_size": [0, len(content), 0],
+        "id": "123",
+        "url_refresher": refresher,
+    }
+    dl = DeezerDownloadable(session, info)
+    path = str(tmp_path / "song.mp3")
+
+    arun(dl._download(path, lambda n: None))
+
+    assert refreshed_urls == ["https://example.com/song.mp3"]
+    assert open(path, "rb").read() == content
 
 
 # ===== INTEGRATION TEST =====

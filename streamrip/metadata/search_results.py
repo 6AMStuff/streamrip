@@ -207,7 +207,7 @@ class PlaylistSummary(Summary):
 
     @classmethod
     def from_item(cls, item: dict):
-        id = item.get("id") or item.get("uuid") or "Unknown"
+        id = str(item.get("id") or item.get("uuid") or "Unknown")
         name = item.get("name") or item.get("title") or "Unknown"
         creator = (
             (item.get("publisher_metadata") and item["publisher_metadata"]["artist"])
@@ -233,6 +233,28 @@ class SearchResults:
 
     @classmethod
     def from_pages(cls, source: str, media_type: str, pages: list[dict]):
+        if media_type == "featured" and source == "deezer":
+            featured_results: list[Summary] = []
+            for page in pages:
+                if page.get("data") is not None:
+                    featured_results.extend(
+                        AlbumSummary.from_item(item) for item in page["data"]
+                    )
+                else:
+                    section_types = (
+                        ("tracks", TrackSummary),
+                        ("albums", AlbumSummary),
+                        ("artists", ArtistSummary),
+                        ("playlists", PlaylistSummary),
+                    )
+                    for section, summary_type in section_types:
+                        sec = page.get(section)
+                        items = sec.get("data") or [] if isinstance(sec, dict) else []
+                        featured_results.extend(
+                            summary_type.from_item(item) for item in items
+                        )
+            return cls(featured_results)
+
         if media_type == "track":
             summary_type = TrackSummary
         elif media_type == "album":
@@ -244,7 +266,7 @@ class SearchResults:
         elif media_type == "playlist":
             summary_type = PlaylistSummary
         else:
-            raise Exception(f"invalid media type {media_type}")
+            raise ValueError(f"invalid media type {media_type}")
 
         results = []
         for page in pages:
@@ -263,7 +285,7 @@ class SearchResults:
                 for item in page["items"]:
                     results.append(summary_type.from_item(item))
             else:
-                raise NotImplementedError
+                raise ValueError(f"Unknown source {source!r}")
 
         return cls(results)
 

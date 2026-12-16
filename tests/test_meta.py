@@ -45,6 +45,67 @@ def test_album_metadata_qobuz():
     assert m.tracktotal == 11
 
 
+def _deezer_album_resp(**overrides):
+    resp = {
+        "id": 42,
+        "title": "AL",
+        "track_total": 0,
+        "tracks": [],
+        "genres": {"data": []},
+        "release_date": "2020-01-01",
+        "contributors": [{"name": "A", "type": "artist"}],
+        "cover_xl": "http://x/xl",
+        "cover_big": "http://x/b",
+        "cover_medium": "http://x/m",
+        "cover_small": "http://x/s",
+    }
+    resp.update(overrides)
+    return resp
+
+
+def test_album_metadata_deezer_empty_tracks():
+    m = AlbumMetadata.from_deezer(_deezer_album_resp())
+
+    assert m.disctotal == 1
+
+
+def test_deezer_track_quality_applied_from_downloadable():
+    album = AlbumMetadata.from_deezer(
+        _deezer_album_resp(
+            track_total=1,
+            tracks=[{"disk_number": 1}],
+        )
+    )
+    resp = {
+        "id": 1,
+        "isrc": "X",
+        "explicit_lyrics": False,
+        "title": "T",
+        "contributors": [{"name": "A", "type": "artist"}],
+        "track_position": 1,
+        "disk_number": 1,
+    }
+    t = TrackMetadata.from_deezer(album, resp)
+
+    t.apply_downloadable_quality(1)
+
+    assert t.info.quality == 1
+    assert t.info.bit_depth is None
+    assert t.info.sampling_rate is None
+    assert t.album.info.quality == 1
+    assert t.album.info.container == "MP3"
+    assert t.album.info.bit_depth is None
+    assert t.album.info.sampling_rate is None
+
+    t.apply_downloadable_quality(2)
+
+    assert t.info.quality == 2
+    assert t.info.bit_depth == 16
+    assert t.album.info.container == "FLAC"
+    assert t.album.info.bit_depth == 16
+    assert t.album.info.sampling_rate == 44100
+
+
 def test_track_metadata_qobuz():
     a = AlbumMetadata.from_qobuz(qobuz_track_resp["album"])
     t = TrackMetadata.from_qobuz(a, qobuz_track_resp)

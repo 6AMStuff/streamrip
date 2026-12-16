@@ -1,7 +1,10 @@
 import asyncio
 import logging
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 import deezer
+import requests
 
 from ..config import Config
 from ..exceptions import (
@@ -14,6 +17,10 @@ from .downloadable import DeezerDownloadable
 
 logger = logging.getLogger("streamrip")
 logging.captureWarnings(True)
+
+T = TypeVar("T")
+
+CALL_TIMEOUT_S = 30
 
 
 class DeezerClient(Client):
@@ -31,21 +38,37 @@ class DeezerClient(Client):
     source = "deezer"
     max_quality = 2
 
+    SEARCH_MEDIA_TYPES = ("track", "album", "artist", "playlist")
+
     def __init__(self, config: Config):
         self.global_config = config
         self.client = deezer.Deezer()
         self.logged_in = False
         self.config = config.session.deezer
+        self._album_cache: dict[str, tuple[dict, list]] = {}
+
+    async def _call(
+        self,
+        fn: Callable[..., T],
+        *args: Any,
+        timeout_s: float = CALL_TIMEOUT_S,
+        **kwargs: Any,
+    ) -> T:
+        async with asyncio.timeout(timeout_s):
+            return await asyncio.to_thread(fn, *args, **kwargs)
 
     async def login(self):
         # Used for track downloads
+        old_session = getattr(self, "session", None)
+        if old_session is not None:
+            await old_session.aclose()
         self.session = await self.get_session(
             verify_ssl=self.global_config.session.downloads.verify_ssl
         )
         arl = self.config.arl
         if not arl:
             raise MissingCredentialsError
-        success = await asyncio.to_thread(self.client.login_via_arl, arl)
+        success = await self._call(self.client.login_via_arl, arl, timeout_s=60)
         if not success:
             raise AuthenticationError
         self.logged_in = True
@@ -60,38 +83,67 @@ class DeezerClient(Client):
         }
         getter = getters.get(media_type)
         if getter is None:
-            raise Exception(f"Media type {media_type} not available on deezer")
+            raise NonStreamableError(f"Media type {media_type} not available on deezer")
         try:
             return await getter(item_id)
         except NonStreamableError:
             raise
         except Exception as e:
-            raise NonStreamableError(e)
+            raise NonStreamableError(e) from e
 
     async def _paginated(self, fetch, item_id: str) -> list:
         data: list = []
         index = 0
+        prev_ids: list | None = None
         while True:
-            page = await asyncio.to_thread(fetch, item_id, index=index, limit=100)
+            page = await self._call(fetch, item_id, index=index, limit=100)
+            if not isinstance(page, dict):
+                logger.error(f"Unexpected page response for {item_id}: {page!r}")
+                return data
             batch = page.get("data") or []
+            ids = [t.get("id") if isinstance(t, dict) else None for t in batch]
+            if batch and ids == prev_ids:
+                logger.error(
+                    f"Paginated fetch for {item_id} repeated a page at "
+                    f"index {index}; stopping after {len(data)} entries."
+                )
+                return data
+            prev_ids = ids
             data.extend(batch)
             total = page.get("total") or 0
             if len(batch) < 100 or (total and len(data) >= total):
                 return data
             index += 100
 
+    async def _album_and_tracks(self, album_id: str) -> tuple[dict, list]:
+        key = str(album_id)
+        cached = self._album_cache.get(key)
+        if cached is not None:
+            meta, tracks = cached
+            return dict(meta), list(tracks)
+
+        meta, tracks = await asyncio.gather(
+            self._call(self.client.api.get_album, album_id),
+            self._paginated(self.client.api.get_album_tracks, album_id),
+        )
+        if isinstance(meta, dict):
+            if len(self._album_cache) >= 16:
+                self._album_cache.pop(next(iter(self._album_cache)))
+            self._album_cache[key] = (dict(meta), list(tracks))
+        return meta, list(tracks)
+
     async def get_track(self, item_id: str) -> dict:
         try:
-            item = await asyncio.to_thread(self.client.api.get_track, item_id)
+            item = await self._call(self.client.api.get_track, item_id)
         except Exception as e:
-            raise NonStreamableError(e)
+            raise NonStreamableError(e) from e
 
-        album_id = item["album"]["id"]
+        album = item.get("album") if isinstance(item, dict) else None
+        if not isinstance(album, dict) or "id" not in album:
+            return item
+        album_id = album["id"]
         try:
-            album_metadata, album_tracks = await asyncio.gather(
-                asyncio.to_thread(self.client.api.get_album, album_id),
-                self._paginated(self.client.api.get_album_tracks, album_id),
-            )
+            album_metadata, album_tracks = await self._album_and_tracks(album_id)
         except Exception as e:
             logger.error(f"Error fetching album of track {item_id}: {e}")
             return item
@@ -103,17 +155,14 @@ class DeezerClient(Client):
         return item
 
     async def get_album(self, item_id: str) -> dict:
-        album_metadata, album_tracks = await asyncio.gather(
-            asyncio.to_thread(self.client.api.get_album, item_id),
-            self._paginated(self.client.api.get_album_tracks, item_id),
-        )
+        album_metadata, album_tracks = await self._album_and_tracks(item_id)
         album_metadata["tracks"] = album_tracks
         album_metadata["track_total"] = len(album_tracks)
         return album_metadata
 
     async def get_playlist(self, item_id: str) -> dict:
         pl_metadata, pl_tracks = await asyncio.gather(
-            asyncio.to_thread(self.client.api.get_playlist, item_id),
+            self._call(self.client.api.get_playlist, item_id),
             self._paginated(self.client.api.get_playlist_tracks, item_id),
         )
         pl_metadata["tracks"] = pl_tracks
@@ -122,7 +171,7 @@ class DeezerClient(Client):
 
     async def get_artist(self, item_id: str) -> dict:
         artist, albums = await asyncio.gather(
-            asyncio.to_thread(self.client.api.get_artist, item_id),
+            self._call(self.client.api.get_artist, item_id),
             self._paginated(self.client.api.get_artist_albums, item_id),
         )
         artist["albums"] = albums
@@ -131,32 +180,71 @@ class DeezerClient(Client):
     async def search(
         self, media_type: str, query: str, limit: int = 200, offset: int = 0
     ) -> list[dict]:
-        # TODO: use limit parameter
         if media_type == "featured":
-            try:
-                if query:
-                    search_function = getattr(self.client.api, f"get_editorial_{query}")
-                else:
-                    search_function = self.client.api.get_editorial_releases
-            except AttributeError:
-                raise Exception(f'Invalid editorical selection "{query}"')
-            response = await asyncio.to_thread(
-                search_function, 0, index=offset, limit=limit
+            return await self._search_featured(query, limit=limit, offset=offset)
+        if media_type not in self.SEARCH_MEDIA_TYPES:
+            raise NonStreamableError(
+                f"Search by {media_type!r} is not supported on deezer"
             )
-        else:
-            try:
-                search_function = getattr(self.client.api, f"search_{media_type}")
-            except AttributeError:
-                raise Exception(f"Invalid media type {media_type}")
-            response = await asyncio.to_thread(
-                search_function,
-                query,
+
+        search_function = getattr(self.client.api, f"search_{media_type}")
+        data: list = []
+        total = None
+        index = offset
+        remaining = limit
+        while remaining > 0:
+            page = await self._call(
+                search_function, query, index=index, limit=min(100, remaining)
+            )
+            if not isinstance(page, dict):
+                break
+            batch = page.get("data") or []
+            if total is None:
+                total = page.get("total")
+            data.extend(batch)
+            index += len(batch)
+            remaining -= len(batch)
+            if len(batch) == 0 or (total is not None and index >= total):
+                break
+        if not data:
+            return []
+        result: dict = {"data": data}
+        if total is not None:
+            result["total"] = total
+        return [result]
+
+    async def _search_featured(self, query: str, limit: int, offset: int) -> list[dict]:
+        selection = query or "selection"
+        if selection == "selection":
+            response = await self._call(
+                self.client.api.get_editorial_selection,
+                0,
+                index=0,
+                limit=10,
+            )
+            data = (response.get("data") or [])[offset : offset + limit]
+            return [{"data": data}] if data else []
+        elif selection == "releases":
+            response = await self._call(
+                self.client.api.get_editorial_releases,
+                0,
                 index=offset,
-                limit=limit,  # type: ignore
+                limit=limit,
             )
-        if response.get("data"):
+            return [response] if response.get("data") else []
+        elif selection == "charts":
+            response = await self._call(
+                self.client.api.get_editorial_charts,
+                0,
+                index=offset,
+                limit=limit,
+            )
             return [response]
-        return []
+        raise NonStreamableError(f'Invalid editorial selection "{query}"')
+
+    async def _fresh_track_url(self, item_id: str, quality: int) -> str:
+        downloadable = await self.get_downloadable(item_id, quality)
+        return downloadable.url
 
     async def get_downloadable(
         self,
@@ -173,11 +261,25 @@ class DeezerClient(Client):
         dl_info: dict = {"quality": quality, "id": item_id}
 
         try:
-            track_info = await asyncio.to_thread(self.client.gw.get_track, item_id)
+            track_info = await self._call(self.client.gw.get_track, item_id)
         except Exception as e:
-            raise NonStreamableError(e)
+            raise NonStreamableError(e) from e
+        if not isinstance(track_info, dict):
+            raise NonStreamableError(f"Deezer returned no track data for {item_id}.")
 
-        fallback_id = (track_info.get("FALLBACK") or {}).get("SNG_ID")
+        fallback = track_info.get("FALLBACK")
+        fallback_id = fallback.get("SNG_ID") if isinstance(fallback, dict) else None
+
+        async def follow_fallback() -> DeezerDownloadable:
+            logger.warning(
+                "Track %s is not available; using fallback track %s "
+                "(metadata may describe the original version).",
+                item_id,
+                fallback_id,
+            )
+            return await self.get_downloadable(
+                fallback_id, requested_quality, is_retry=True
+            )
 
         requested_quality = quality
 
@@ -186,9 +288,14 @@ class DeezerClient(Client):
             (3, "MP3_320"),  # quality 1
             (1, "FLAC"),  # quality 2
         ]
-        size_map = [
-            int(track_info.get(f"FILESIZE_{format}", 0)) for _, format in quality_map
-        ]
+
+        def _filesize(fmt: str) -> int:
+            try:
+                return int(track_info.get(f"FILESIZE_{fmt}", 0) or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        size_map = [_filesize(format) for _, format in quality_map]
         dl_info["quality_to_size"] = size_map
 
         # Check if requested quality is available
@@ -202,6 +309,8 @@ class DeezerClient(Client):
                         quality - 1,
                     )
                     quality -= 1
+            elif not is_retry and fallback_id:
+                return await follow_fallback()
             else:
                 # No fallback - raise error
                 raise NonStreamableError(
@@ -210,9 +319,7 @@ class DeezerClient(Client):
 
         if size_map[quality] == 0:
             if not is_retry and fallback_id:
-                return await self.get_downloadable(
-                    fallback_id, requested_quality, is_retry=True
-                )
+                return await follow_fallback()
             raise NonStreamableError(
                 "Deezer has no downloadable files for this track at any quality."
             )
@@ -220,32 +327,49 @@ class DeezerClient(Client):
         # Update the quality in dl_info to reflect the final quality used
         dl_info["quality"] = quality
 
-        _, format_str = quality_map[quality]
-
         token = track_info.get("TRACK_TOKEN")
         if not token:
             if not is_retry and fallback_id:
-                return await self.get_downloadable(
-                    fallback_id, requested_quality, is_retry=True
-                )
+                return await follow_fallback()
             raise NonStreamableError("Deezer returned no stream token for this track.")
-        try:
-            logger.debug("Fetching deezer url with token %s", token)
-            url = await asyncio.to_thread(self.client.get_track_url, token, format_str)
-        except deezer.WrongLicense:
-            raise NonStreamableError(
-                "The requested quality is not available with your subscription. "
-                "Deezer HiFi is required for quality 2. Otherwise, the maximum "
-                "quality allowed is 1.",
-            )
-        except deezer.WrongGeolocation:
-            if not is_retry and fallback_id:
-                return await self.get_downloadable(
-                    fallback_id, requested_quality, is_retry=True
-                )
-            raise NonStreamableError(
-                "The requested track is not available. This may be due to your country/location.",
-            )
+
+        url = None
+        while True:
+            _, format_str = quality_map[quality]
+            try:
+                logger.debug("Fetching deezer url with token %s", token)
+                url = await self._call(self.client.get_track_url, token, format_str)
+            except deezer.WrongLicense:
+                if self.config.lower_quality_if_not_available and quality > 0:
+                    logger.warning(
+                        "Quality %s is not allowed by your subscription. "
+                        "Falling back to quality %s",
+                        quality,
+                        quality - 1,
+                    )
+                    quality -= 1
+                    dl_info["quality"] = quality
+                    continue
+                raise NonStreamableError(
+                    "Your subscription does not allow the requested quality "
+                    f"{requested_quality}. Deezer HiFi is required for FLAC; "
+                    "otherwise the maximum quality allowed is lower."
+                ) from None
+            except deezer.WrongGeolocation:
+                if not is_retry and fallback_id:
+                    return await follow_fallback()
+                raise NonStreamableError(
+                    "The requested track is not available. This may be due to your country/location.",
+                ) from None
+            except deezer.DeezerError as e:
+                if not is_retry and fallback_id:
+                    return await follow_fallback()
+                raise NonStreamableError(
+                    str(e) or "Deezer rejected the download request for this track."
+                ) from e
+            except requests.RequestException as e:
+                raise NonStreamableError(e) from e
+            break
 
         if url is None:
             # No URL: follow FALLBACK once, if present.
@@ -255,9 +379,7 @@ class DeezerClient(Client):
                     item_id,
                     fallback_id,
                 )
-                return await self.get_downloadable(
-                    fallback_id, requested_quality, is_retry=True
-                )
+                return await follow_fallback()
 
             if not is_retry:
                 # get_track_url also returns None on transient errors; retry once.
@@ -272,5 +394,10 @@ class DeezerClient(Client):
             )
 
         dl_info["url"] = url
+
+        async def refresh_url() -> str:
+            return await self._fresh_track_url(item_id, quality)
+
+        dl_info["url_refresher"] = refresh_url
         logger.debug("dz track info: %s", track_info)
         return DeezerDownloadable(self.session, dl_info)

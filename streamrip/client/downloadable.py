@@ -141,8 +141,31 @@ class DeezerDownloadable(Downloadable):
         else:
             self.extension = "flac"
         self.id = str(info["id"])
+        refresher = info.get("url_refresher")
+        self._url_refresher = refresher if callable(refresher) else None
 
     async def _download(self, path: str, callback):
+        try:
+            await self._stream_to_file(path, callback)
+        except httpx2.HTTPStatusError as e:
+            if self._url_refresher is None or e.response.status_code not in (
+                401,
+                403,
+            ):
+                raise
+            logger.warning(
+                "Deezer download URL was rejected with %s; fetching a fresh URL.",
+                e.response.status_code,
+            )
+            fresh_url = await self._url_refresher()
+            if not fresh_url:
+                raise NonStreamableError(
+                    "Deezer returned no fresh download URL for this track."
+                ) from e
+            self.url = fresh_url
+            await self._stream_to_file(path, callback)
+
+    async def _stream_to_file(self, path: str, callback):
         # with requests.Session().get(self.url, allow_redirects=True) as resp:
         async with self.session.stream("GET", self.url, follow_redirects=True) as resp:
             resp.raise_for_status()
