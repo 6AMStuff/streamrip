@@ -15,6 +15,7 @@ from ..client import (
 )
 from ..config import Config
 from ..console import console
+from ..exceptions import AuthenticationError, NonStreamableError
 from ..media import (
     Media,
     Pending,
@@ -86,9 +87,12 @@ class Main:
             raise Exception(f"Unable to parse url {url}")
 
         client = await self.get_logged_in_client(parsed.source)
-        self.pending.append(
-            await parsed.into_pending(client, self.config, self.database),
-        )
+        try:
+            pending = await parsed.into_pending(client, self.config, self.database)
+        except NotImplementedError as e:
+            console.print(f"[red]{e}. Skipping url {url}.")
+            return
+        self.pending.append(pending)
         logger.debug("Added url=%s", url)
 
     async def add_by_id(self, source: str, media_type: str, id: str):
@@ -129,13 +133,19 @@ class Main:
                 continue
             url_client_pairs.append((p, await self.get_logged_in_client(p.source)))
 
-        pendings = await asyncio.gather(
+        results = await asyncio.gather(
             *[
                 url.into_pending(client, self.config, self.database)
                 for url, client in url_client_pairs
             ],
+            return_exceptions=True,
         )
-        self.pending.extend(pendings)
+        for (url, _client), result in zip(url_client_pairs, results):
+            if isinstance(result, Exception):
+                console.print(f"[red]Skipping url {url}: {result}")
+                logger.error(f"Error processing url {url}: {result}")
+            else:
+                self.pending.append(result)
 
     def get_client(self, source: str) -> Client:
         client = self.clients.get(source)
@@ -162,8 +172,11 @@ class Main:
                 prompter.save()
             else:
                 with console.status(f"[cyan]Logging into {source}", spinner="dots"):
-                    # Log into client using credentials from config
-                    await client.login()
+                    try:
+                        await client.login()
+                    except AuthenticationError:
+                        await prompter.prompt_and_login()
+                        prompter.save()
 
         assert client.logged_in
         return client
@@ -200,12 +213,16 @@ class Main:
     async def search_interactive(self, source: str, media_type: str, query: str):
         client = await self.get_search_client(source)
 
-        with console.status(f"[bold]Searching {source}", spinner="dots"):
-            pages = await client.search(media_type, query, limit=100)
-            if len(pages) == 0:
-                console.print(f"[red]No search results found for query {query}")
-                return
-            search_results = SearchResults.from_pages(source, media_type, pages)
+        try:
+            with console.status(f"[bold]Searching {source}", spinner="dots"):
+                pages = await client.search(media_type, query, limit=100)
+                if len(pages) == 0:
+                    console.print(f"[red]No search results found for query {query}")
+                    return
+                search_results = SearchResults.from_pages(source, media_type, pages)
+        except (NonStreamableError, ValueError) as e:
+            console.print(f"[red]{e}")
+            return
 
         if platform.system() == "Windows":  # simple term menu not supported for windows
             from pick import pick
@@ -251,14 +268,18 @@ class Main:
 
     async def search_take_first(self, source: str, media_type: str, query: str):
         client = await self.get_search_client(source)
-        with console.status(f"[bold]Searching {source}", spinner="dots"):
-            pages = await client.search(media_type, query, limit=1)
+        try:
+            with console.status(f"[bold]Searching {source}", spinner="dots"):
+                pages = await client.search(media_type, query, limit=1)
 
-        if len(pages) == 0:
-            console.print(f"[red]No search results found for query {query}")
+            if len(pages) == 0:
+                console.print(f"[red]No search results found for query {query}")
+                return
+
+            search_results = SearchResults.from_pages(source, media_type, pages)
+        except (NonStreamableError, ValueError) as e:
+            console.print(f"[red]{e}")
             return
-
-        search_results = SearchResults.from_pages(source, media_type, pages)
         assert len(search_results.results) > 0
         first = search_results.results[0]
         await self.add_by_id(source, first.media_type(), first.id)
@@ -272,14 +293,18 @@ class Main:
         limit: int,
     ):
         client = await self.get_search_client(source)
-        with console.status(f"[bold]Searching {source}", spinner="dots"):
-            pages = await client.search(media_type, query, limit=limit)
+        try:
+            with console.status(f"[bold]Searching {source}", spinner="dots"):
+                pages = await client.search(media_type, query, limit=limit)
 
-        if len(pages) == 0:
-            console.print(f"[red]No search results found for query {query}")
+            if len(pages) == 0:
+                console.print(f"[red]No search results found for query {query}")
+                return
+
+            search_results = SearchResults.from_pages(source, media_type, pages)
+        except (NonStreamableError, ValueError) as e:
+            console.print(f"[red]{e}")
             return
-
-        search_results = SearchResults.from_pages(source, media_type, pages)
         file_contents = json.dumps(search_results.as_list(source), indent=4)
         async with aiofiles.open(filepath, "w") as f:
             await f.write(file_contents)

@@ -18,7 +18,7 @@ from ..media import (
 
 logger = logging.getLogger("streamrip")
 URL_REGEX = re.compile(
-    r"https?://(?:www|open|play|listen)?\.?(qobuz|tidal|deezer)\.com?(?:(?:/(album|artist|track|playlist|video|label))|(?:\/[-\w]+?))+\/([-\w]+)",
+    r"https?://(?:www|open|play|listen)?\.?(qobuz|tidal|deezer)\.com?(?:(?:/(album|artist|track|playlist|video|label|show|podcast))|(?:\/[-\w]+?))+\/([-\w]+)",
 )
 SOUNDCLOUD_URL_REGEX = re.compile(r"https://soundcloud.com/[-\w:/]+")
 LASTFM_URL_REGEX = re.compile(r"https://www.last.fm/user/\w+/playlists/\w+")
@@ -83,7 +83,9 @@ class GenericURL(URL):
             return PendingArtist(item_id, client, config, db)
         elif media_type == "label":
             return PendingLabel(item_id, client, config, db)
-        raise NotImplementedError
+        raise NotImplementedError(
+            f"Unsupported media type {media_type!r} for source {source!r}"
+        )
 
 
 class QobuzInterpreterURL(URL):
@@ -164,7 +166,9 @@ class DeezerDynamicURL(URL):
             return PendingArtist(item_id, client, config, db)
         elif media_type == "label":
             return PendingLabel(item_id, client, config, db)
-        raise NotImplementedError
+        raise NotImplementedError(
+            f"Unsupported media type {media_type!r} for source 'deezer'"
+        )
 
     @classmethod
     async def _extract_info_from_dynamic_link(

@@ -67,6 +67,15 @@ class TestParseURL(unittest.TestCase):
         self.assertEqual(groups[1], "track")  # media_type
         self.assertEqual(groups[2], "4195713")  # item_id
 
+    def test_deezer_show_and_podcast_urls_parse(self):
+        """Test that Deezer show/podcast URLs parse with their media type."""
+        for media_type in ("show", "podcast"):
+            result = parse_url(f"https://www.deezer.com/us/{media_type}/841171282")
+
+            self.assertIsNotNone(result)
+            self.assertIsInstance(result, GenericURL)
+            self.assertEqual(result.match.groups(), ("deezer", media_type, "841171282"))
+
     def test_invalid_url(self):
         """Test that invalid URLs return None."""
         urls = [
