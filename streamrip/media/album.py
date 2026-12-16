@@ -40,14 +40,24 @@ class Album(Media):
             except Exception as e:
                 logger.error(f"Error downloading track: {e}")
 
-        results = await asyncio.gather(
-            *[_resolve_and_download(p) for p in self.tracks],
-            return_exceptions=True,
+        track_resolve_chunk_size = 20
+        batches = self.batch(
+            [_resolve_and_download(p) for p in self.tracks],
+            track_resolve_chunk_size,
         )
 
-        for result in results:
-            if isinstance(result, Exception):
-                logger.error(f"Album track processing error: {result}")
+        for batch in batches:
+            results = await asyncio.gather(*batch, return_exceptions=True)
+
+            for result in results:
+                if isinstance(result, Exception):
+                    logger.error(f"Album track processing error: {result}")
+
+    @staticmethod
+    def batch(iterable, n=1):
+        total = len(iterable)
+        for ndx in range(0, total, n):
+            yield iterable[ndx : min(ndx + n, total)]
 
     async def postprocess(self):
         progress.remove_title(self.meta.album)

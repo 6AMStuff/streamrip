@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import os
 from dataclasses import dataclass
@@ -154,6 +153,15 @@ class PendingTrack(Pending):
             )
             return None
 
+        served_id = getattr(downloadable, "id", None)
+        if served_id is not None and str(served_id) != str(self.id):
+            logger.warning(
+                f"Track {self.id} resolved to fallback track {served_id}; "
+                "tags will describe the original album version."
+            )
+        if source == "deezer":
+            meta.apply_downloadable_quality(downloadable.quality)
+
         downloads_config = self.config.session.downloads
         if downloads_config.disc_subdirectories and self.album.disctotal > 1:
             folder = os.path.join(self.folder, f"Disc {meta.discnumber}")
@@ -226,17 +234,48 @@ class PendingSingle(Pending):
         quality = getattr(config, self.client.source).quality
         assert isinstance(quality, int)
         parent = config.downloads.folder
+
+        try:
+            downloadable = await self.client.get_downloadable(self.id, quality)
+        except NonStreamableError as e:
+            logger.error(f"Error getting downloadable data for track {self.id}: {e}")
+            self.db.set_failed(self.client.source, "track", self.id)
+            return None
+
+        served_id = getattr(downloadable, "id", None)
+        if served_id is not None and str(served_id) != str(self.id):
+            try:
+                fallback_resp = await self.client.get_metadata(served_id, "track")
+                fallback_album = AlbumMetadata.from_track_resp(
+                    fallback_resp, self.client.source
+                )
+                fallback_meta = TrackMetadata.from_resp(
+                    fallback_album, self.client.source, fallback_resp
+                )
+            except Exception as e:
+                logger.error(f"Error building fallback metadata for {served_id}: {e}")
+                self.db.set_failed(self.client.source, "track", self.id)
+                return None
+            if fallback_album is None or fallback_meta is None:
+                self.db.set_failed(self.client.source, "track", self.id)
+                logger.error(
+                    f"Cannot stream fallback track ({served_id}) "
+                    f"on {self.client.source}"
+                )
+                return None
+            album, meta = fallback_album, fallback_meta
+
+        if self.client.source == "deezer":
+            meta.apply_downloadable_quality(downloadable.quality)
+
         if config.filepaths.add_singles_to_folder:
             folder = self._format_folder(album)
         else:
             folder = parent
 
         os.makedirs(folder, exist_ok=True)
+        embedded_cover_path = await self._download_cover(album.covers, folder)
 
-        embedded_cover_path, downloadable = await asyncio.gather(
-            self._download_cover(album.covers, folder),
-            self.client.get_downloadable(self.id, quality),
-        )
         return Track(
             meta,
             downloadable,

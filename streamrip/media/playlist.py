@@ -84,6 +84,37 @@ class PendingPlaylistTrack(Pending):
             self.db.set_failed(self.client.source, "track", self.id)
             return None
 
+        served_id = getattr(downloadable, "id", None)
+        if served_id is not None and str(served_id) != str(self.id):
+            try:
+                fallback_resp = await self.client.get_metadata(served_id, "track")
+                fallback_album = AlbumMetadata.from_track_resp(
+                    fallback_resp, self.client.source
+                )
+                fallback_meta = TrackMetadata.from_resp(
+                    fallback_album, self.client.source, fallback_resp
+                )
+            except Exception as e:
+                logger.error(f"Error building fallback metadata for {served_id}: {e}")
+                self.db.set_failed(self.client.source, "track", self.id)
+                return None
+            if fallback_album is None or fallback_meta is None:
+                self.db.set_failed(self.client.source, "track", self.id)
+                logger.error(
+                    f"Cannot stream fallback track ({served_id}) "
+                    f"on {self.client.source}"
+                )
+                return None
+            album, meta = fallback_album, fallback_meta
+            if c.renumber_playlist_tracks:
+                meta.tracknumber = self.position
+            if c.set_playlist_to_album:
+                album.album = self.playlist_name
+            embedded_cover_path = await self._download_cover(album.covers, self.folder)
+
+        if self.client.source == "deezer":
+            meta.apply_downloadable_quality(downloadable.quality)
+
         return Track(
             meta,
             downloadable,
