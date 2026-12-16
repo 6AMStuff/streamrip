@@ -52,16 +52,21 @@ class DeezerClient(Client):
 
     async def get_metadata(self, item_id: str, media_type: str) -> dict:
         # TODO: open asyncio PR to deezer py and integrate
-        if media_type == "track":
-            return await self.get_track(item_id)
-        elif media_type == "album":
-            return await self.get_album(item_id)
-        elif media_type == "playlist":
-            return await self.get_playlist(item_id)
-        elif media_type == "artist":
-            return await self.get_artist(item_id)
-        else:
+        getters = {
+            "track": self.get_track,
+            "album": self.get_album,
+            "playlist": self.get_playlist,
+            "artist": self.get_artist,
+        }
+        getter = getters.get(media_type)
+        if getter is None:
             raise Exception(f"Media type {media_type} not available on deezer")
+        try:
+            return await getter(item_id)
+        except NonStreamableError:
+            raise
+        except Exception as e:
+            raise NonStreamableError(e)
 
     async def get_track(self, item_id: str) -> dict:
         try:

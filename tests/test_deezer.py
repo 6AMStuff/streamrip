@@ -260,6 +260,17 @@ def test_deezer_no_fallback_when_disabled(mock_deezer_client):
             arun(mock_deezer_client.get_downloadable("123", quality=2))
 
 
+def test_deezer_metadata_errors_become_non_streamable(mock_deezer_client):
+    """Unit test: deezer-py errors (e.g. bad id) must not crash resolve()."""
+    mock_deezer_client.client.api.get_album.side_effect = Exception("no data")
+    mock_deezer_client.client.api.get_playlist.side_effect = Exception("no data")
+    mock_deezer_client.client.api.get_artist.side_effect = Exception("no data")
+
+    for media_type in ("album", "playlist", "artist"):
+        with pytest.raises(NonStreamableError):
+            arun(mock_deezer_client.get_metadata("999999999", media_type))
+
+
 def test_deezer_quality_above_max_is_clamped(mock_deezer_client):
     """Unit test: quality 3/4 (allowed by CLI) must not index past FLAC."""
     mock_deezer_client.client.gw.get_track.return_value = {
