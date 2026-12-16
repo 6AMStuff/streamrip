@@ -119,7 +119,7 @@ class BasicDownloadable(Downloadable):
 
 
 class DeezerDownloadable(Downloadable):
-    is_encrypted = re.compile("/m(?:obile|edia)/")
+    is_encrypted = re.compile(r"(?:/m(?:obile|edia)/|://media\.deezer\.com/)")
 
     def __init__(self, session: httpx2.AsyncClient, info: dict):
         logger.debug("Deezer info for downloadable: %s", info)
@@ -146,7 +146,7 @@ class DeezerDownloadable(Downloadable):
         # with requests.Session().get(self.url, allow_redirects=True) as resp:
         async with self.session.stream("GET", self.url, follow_redirects=True) as resp:
             resp.raise_for_status()
-            self._size = int(resp.headers.get("Content-Length", 0))
+            self._size = int(resp.headers.get("Content-Length") or self._size or 0)
             if self._size < 20000 and not self.url.endswith(".jpg"):
                 try:
                     await resp.aread()
@@ -157,41 +157,41 @@ class DeezerDownloadable(Downloadable):
                     except KeyError:
                         raise NonStreamableError(info)
 
-                except json.JSONDecodeError:
-                    raise NonStreamableError("File not found.")
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    pass
 
-            if self.is_encrypted.search(self.url) is None:
-                logger.debug(f"Deezer file at {self.url} not encrypted.")
-                await fast_async_download(
-                    path, self.url, self.session.headers, callback
-                )
-            else:
-                blowfish_key = self._generate_blowfish_key(self.id)
-                logger.debug(
-                    "Deezer file (id %s) at %s is encrypted. Decrypting with %s",
-                    self.id,
-                    self.url,
-                    blowfish_key,
-                )
-
-                buf = bytearray()
-                async for data in resp.aiter_bytes():
-                    buf += data
-                    callback(len(data))
-
-                encrypt_chunk_size = 3 * 2048
-                async with aiofiles.open(path, "wb") as audio:
-                    buflen = len(buf)
-                    for i in range(0, buflen, encrypt_chunk_size):
-                        data = buf[i : min(i + encrypt_chunk_size, buflen)]
-                        if len(data) >= 2048:
-                            decrypted_chunk = (
-                                self._decrypt_chunk(blowfish_key, data[:2048])
-                                + data[2048:]
+            async with aiofiles.open(path, "wb") as audio:
+                if self.is_encrypted.search(self.url) is None:
+                    logger.debug(f"Deezer file at {self.url} not encrypted.")
+                    async for data in resp.aiter_bytes():
+                        await audio.write(data)
+                        callback(len(data))
+                else:
+                    blowfish_key = self._generate_blowfish_key(self.id)
+                    logger.debug(
+                        "Deezer file (id %s) at %s is encrypted. Decrypting with %s",
+                        self.id,
+                        self.url,
+                        blowfish_key,
+                    )
+                    buf = bytearray()
+                    async for data in resp.aiter_bytes():
+                        buf += data
+                        callback(len(data))
+                        while len(buf) >= 6144:
+                            stripe = bytes(buf[:6144])
+                            del buf[:6144]
+                            await audio.write(
+                                self._decrypt_chunk(blowfish_key, stripe[:2048])
+                                + stripe[2048:]
                             )
-                        else:
-                            decrypted_chunk = data
-                        await audio.write(decrypted_chunk)
+                    if len(buf) >= 2048:
+                        await audio.write(
+                            self._decrypt_chunk(blowfish_key, bytes(buf[:2048]))
+                            + bytes(buf[2048:])
+                        )
+                    elif buf:
+                        await audio.write(bytes(buf))
 
     @staticmethod
     def _decrypt_chunk(key, data):

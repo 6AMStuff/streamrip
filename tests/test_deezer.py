@@ -2,10 +2,13 @@ import os
 from unittest.mock import Mock, patch
 
 import deezer
+import httpx2
 import pytest
+from Cryptodome.Cipher import Blowfish
 from util import arun
 
 from streamrip.client.deezer import DeezerClient
+from streamrip.client.downloadable import DeezerDownloadable
 from streamrip.config import Config
 from streamrip.exceptions import NonStreamableError
 
@@ -348,6 +351,60 @@ def test_deezer_quality_above_max_is_clamped(mock_deezer_client):
     downloadable = arun(mock_deezer_client.get_downloadable("123", quality=4))
 
     assert downloadable.quality == 2
+
+
+def _downloadable_with_content(url, content, requests_seen):
+    def handler(request):
+        requests_seen.append(request.url)
+        return httpx2.Response(200, content=content)
+
+    session = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    info = {
+        "url": url,
+        "quality": 1,
+        "quality_to_size": [0, len(content), 0],
+        "id": "123",
+    }
+    return DeezerDownloadable(session, info)
+
+
+def test_deezer_plain_download_makes_one_request(tmp_path):
+    """Unit test: plain files are streamed from the open response, not re-fetched."""
+    content = b"x" * 30000
+    requests_seen = []
+    dl = _downloadable_with_content(
+        "https://example.com/song.mp3", content, requests_seen
+    )
+    path = str(tmp_path / "song.mp3")
+
+    arun(dl._download(path, lambda n: None))
+
+    assert len(requests_seen) == 1
+    assert open(path, "rb").read() == content
+
+
+def test_deezer_encrypted_download_roundtrips(tmp_path):
+    """Unit test: striped Blowfish decryption restores the plain file."""
+    plain = bytes(i % 251 for i in range(10000))
+    key = DeezerDownloadable._generate_blowfish_key("123")
+    encrypted = bytearray(plain)
+    for start in range(0, len(plain), 6144):
+        stripe = plain[start : start + 2048]
+        encrypted[start : start + len(stripe)] = Blowfish.new(
+            key, Blowfish.MODE_CBC, b"\x00\x01\x02\x03\x04\x05\x06\x07"
+        ).encrypt(stripe)
+
+    requests_seen = []
+    dl = _downloadable_with_content(
+        "https://media.deezer.com/song.flac", bytes(encrypted), requests_seen
+    )
+    dl.quality = 2
+    path = str(tmp_path / "song.flac")
+
+    arun(dl._download(path, lambda n: None))
+
+    assert len(requests_seen) == 1
+    assert open(path, "rb").read() == plain
 
 
 # ===== INTEGRATION TEST =====
