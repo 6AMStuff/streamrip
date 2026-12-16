@@ -879,3 +879,28 @@ def test_deezer_search_api_error_is_non_streamable(mock_deezer_client):
     )
     with pytest.raises(NonStreamableError):
         arun(mock_deezer_client.search("featured", "selection"))
+
+
+def test_deezer_downloadable_explicit_unencrypted_media_url(tmp_path):
+    """Unit test: encrypted=False overrides URL-pattern detection (episode streams)."""
+    content = b"y" * 30000
+    requests_seen = []
+
+    def handler(request):
+        requests_seen.append(request.url)
+        return httpx2.Response(200, content=content)
+
+    session = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    info = {
+        "url": "https://example.com/media/1/episode.mp3",
+        "quality": 0,
+        "quality_to_size": [len(content), 0, 0],
+        "id": "9",
+        "encrypted": False,
+    }
+    dl = DeezerDownloadable(session, info)
+    path = str(tmp_path / "episode.mp3")
+
+    arun(dl._download(path, lambda n: None))
+
+    assert open(path, "rb").read() == content

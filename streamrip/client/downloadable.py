@@ -143,6 +143,8 @@ class DeezerDownloadable(Downloadable):
         self.id = str(info["id"])
         refresher = info.get("url_refresher")
         self._url_refresher = refresher if callable(refresher) else None
+        encrypted = info.get("encrypted")
+        self._encrypted = encrypted if isinstance(encrypted, bool) else None
 
     async def _download(self, path: str, callback):
         try:
@@ -183,8 +185,13 @@ class DeezerDownloadable(Downloadable):
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     pass
 
+            encrypted = (
+                self._encrypted
+                if self._encrypted is not None
+                else self.is_encrypted.search(self.url) is not None
+            )
             async with aiofiles.open(path, "wb") as audio:
-                if self.is_encrypted.search(self.url) is None:
+                if not encrypted:
                     logger.debug(f"Deezer file at {self.url} not encrypted.")
                     async for data in resp.aiter_bytes():
                         await audio.write(data)
