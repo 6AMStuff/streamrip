@@ -128,8 +128,7 @@ def test_deezer_no_url_raises_instead_of_building_legacy_cdn_url(mock_deezer_cli
         with pytest.raises(NonStreamableError) as excinfo:
             arun(mock_deezer_client.get_downloadable("123", quality=2))
 
-    assert "legacy CDN" in str(excinfo.value)
-    assert "e-cdns-proxy" not in str(excinfo.value)
+    assert "no download URL" in str(excinfo.value)
 
 
 def test_deezer_no_url_follows_fallback_track(mock_deezer_client):
@@ -176,7 +175,7 @@ def test_deezer_fallback_is_not_followed_twice(mock_deezer_client):
     mock_deezer_client.client.get_track_url.return_value = None
 
     with patch.object(mock_deezer_client, "get_session"):
-        with pytest.raises(NonStreamableError, match="delisted"):
+        with pytest.raises(NonStreamableError, match="no download URL"):
             arun(mock_deezer_client.get_downloadable("123", quality=2))
 
     assert mock_deezer_client.client.gw.get_track.call_count == 2
@@ -258,6 +257,29 @@ def test_deezer_no_fallback_when_disabled(mock_deezer_client):
             match="The requested quality 2 is not available and fallback is disabled",
         ):
             arun(mock_deezer_client.get_downloadable("123", quality=2))
+
+
+def test_deezer_gw_error_becomes_non_streamable(mock_deezer_client):
+    """Unit test: a GW error for a bad track id must not crash resolve()."""
+    mock_deezer_client.client.gw.get_track.side_effect = Exception("No song data")
+
+    with pytest.raises(NonStreamableError):
+        arun(mock_deezer_client.get_downloadable("999999999", quality=2))
+
+
+def test_deezer_all_zero_sizes_become_non_streamable(mock_deezer_client):
+    """Unit test: no files at any quality and no fallback fails clearly."""
+    mock_deezer_client.client.gw.get_track.return_value = {
+        "FILESIZE_FLAC": 0,
+        "FILESIZE_MP3_320": 0,
+        "FILESIZE_MP3_128": 0,
+        "TRACK_TOKEN": "test_token",
+    }
+
+    with pytest.raises(NonStreamableError, match="no downloadable files"):
+        arun(mock_deezer_client.get_downloadable("123", quality=2))
+
+    mock_deezer_client.client.get_track_url.assert_not_called()
 
 
 def test_deezer_playlist_tracks_are_paginated(mock_deezer_client):

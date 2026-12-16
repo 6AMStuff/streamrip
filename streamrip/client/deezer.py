@@ -165,9 +165,12 @@ class DeezerClient(Client):
         # TODO: optimize such that all of the ids are requested at once
         dl_info: dict = {"quality": quality, "id": item_id}
 
-        track_info = self.client.gw.get_track(item_id)
+        try:
+            track_info = await asyncio.to_thread(self.client.gw.get_track, item_id)
+        except Exception as e:
+            raise NonStreamableError(e)
 
-        fallback_id = track_info.get("FALLBACK", {}).get("SNG_ID")
+        fallback_id = (track_info.get("FALLBACK") or {}).get("SNG_ID")
 
         requested_quality = quality
 
@@ -198,15 +201,30 @@ class DeezerClient(Client):
                     f"The requested quality {quality} is not available and fallback is disabled."
                 )
 
+        if size_map[quality] == 0:
+            if not is_retry and fallback_id:
+                return await self.get_downloadable(
+                    fallback_id, requested_quality, is_retry=True
+                )
+            raise NonStreamableError(
+                "Deezer has no downloadable files for this track at any quality."
+            )
+
         # Update the quality in dl_info to reflect the final quality used
         dl_info["quality"] = quality
 
         _, format_str = quality_map[quality]
 
-        token = track_info["TRACK_TOKEN"]
+        token = track_info.get("TRACK_TOKEN")
+        if not token:
+            if not is_retry and fallback_id:
+                return await self.get_downloadable(
+                    fallback_id, requested_quality, is_retry=True
+                )
+            raise NonStreamableError("Deezer returned no stream token for this track.")
         try:
             logger.debug("Fetching deezer url with token %s", token)
-            url = self.client.get_track_url(token, format_str)
+            url = await asyncio.to_thread(self.client.get_track_url, token, format_str)
         except deezer.WrongLicense:
             raise NonStreamableError(
                 "The requested quality is not available with your subscription. "
@@ -241,9 +259,9 @@ class DeezerClient(Client):
                 )
 
             raise NonStreamableError(
-                "Deezer returned no download URL for this track at any quality, "
-                "and it has no fallback track (delisted?). The legacy CDN that "
-                "used to serve as a fallback has been retired.",
+                "Deezer returned no download URL for this track. It may be "
+                "delisted or geoblocked, or Deezer's download server rejected "
+                "the request.",
             )
 
         dl_info["url"] = url
