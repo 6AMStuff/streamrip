@@ -260,6 +260,27 @@ def test_deezer_no_fallback_when_disabled(mock_deezer_client):
             arun(mock_deezer_client.get_downloadable("123", quality=2))
 
 
+def test_deezer_playlist_tracks_are_paginated(mock_deezer_client):
+    """Unit test: pages of 100 are fetched until the playlist is complete."""
+    mock_deezer_client.client.api.get_playlist.return_value = {
+        "id": "9",
+        "title": "big",
+    }
+
+    def tracks_page(item_id, index=0, limit=100):
+        assert limit == 100
+        if index == 0:
+            return {"total": 150, "data": [{"id": i} for i in range(100)]}
+        return {"total": 150, "data": [{"id": i} for i in range(100, 150)]}
+
+    mock_deezer_client.client.api.get_playlist_tracks.side_effect = tracks_page
+
+    playlist = arun(mock_deezer_client.get_playlist("9"))
+
+    assert len(playlist["tracks"]) == 150
+    assert playlist["track_total"] == 150
+
+
 def test_deezer_editorial_search_uses_genre_zero(mock_deezer_client):
     """Unit test: selection name is not passed as the genre argument."""
     mock_deezer_client.client.api.get_editorial_releases.return_value = {

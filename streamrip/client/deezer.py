@@ -68,6 +68,18 @@ class DeezerClient(Client):
         except Exception as e:
             raise NonStreamableError(e)
 
+    async def _paginated(self, fetch, item_id: str) -> list:
+        data: list = []
+        index = 0
+        while True:
+            page = await asyncio.to_thread(fetch, item_id, index=index, limit=100)
+            batch = page.get("data") or []
+            data.extend(batch)
+            total = page.get("total") or 0
+            if len(batch) < 100 or (total and len(data) >= total):
+                return data
+            index += 100
+
     async def get_track(self, item_id: str) -> dict:
         try:
             item = await asyncio.to_thread(self.client.api.get_track, item_id)
@@ -78,14 +90,14 @@ class DeezerClient(Client):
         try:
             album_metadata, album_tracks = await asyncio.gather(
                 asyncio.to_thread(self.client.api.get_album, album_id),
-                asyncio.to_thread(self.client.api.get_album_tracks, album_id),
+                self._paginated(self.client.api.get_album_tracks, album_id),
             )
         except Exception as e:
             logger.error(f"Error fetching album of track {item_id}: {e}")
             return item
 
-        album_metadata["tracks"] = album_tracks["data"]
-        album_metadata["track_total"] = len(album_tracks["data"])
+        album_metadata["tracks"] = album_tracks
+        album_metadata["track_total"] = len(album_tracks)
         item["album"] = album_metadata
 
         return item
@@ -93,27 +105,27 @@ class DeezerClient(Client):
     async def get_album(self, item_id: str) -> dict:
         album_metadata, album_tracks = await asyncio.gather(
             asyncio.to_thread(self.client.api.get_album, item_id),
-            asyncio.to_thread(self.client.api.get_album_tracks, item_id),
+            self._paginated(self.client.api.get_album_tracks, item_id),
         )
-        album_metadata["tracks"] = album_tracks["data"]
-        album_metadata["track_total"] = len(album_tracks["data"])
+        album_metadata["tracks"] = album_tracks
+        album_metadata["track_total"] = len(album_tracks)
         return album_metadata
 
     async def get_playlist(self, item_id: str) -> dict:
         pl_metadata, pl_tracks = await asyncio.gather(
             asyncio.to_thread(self.client.api.get_playlist, item_id),
-            asyncio.to_thread(self.client.api.get_playlist_tracks, item_id),
+            self._paginated(self.client.api.get_playlist_tracks, item_id),
         )
-        pl_metadata["tracks"] = pl_tracks["data"]
-        pl_metadata["track_total"] = len(pl_tracks["data"])
+        pl_metadata["tracks"] = pl_tracks
+        pl_metadata["track_total"] = len(pl_tracks)
         return pl_metadata
 
     async def get_artist(self, item_id: str) -> dict:
         artist, albums = await asyncio.gather(
             asyncio.to_thread(self.client.api.get_artist, item_id),
-            asyncio.to_thread(self.client.api.get_artist_albums, item_id),
+            self._paginated(self.client.api.get_artist_albums, item_id),
         )
-        artist["albums"] = albums["data"]
+        artist["albums"] = albums
         return artist
 
     async def search(
