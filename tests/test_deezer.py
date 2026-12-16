@@ -260,6 +260,21 @@ def test_deezer_no_fallback_when_disabled(mock_deezer_client):
             arun(mock_deezer_client.get_downloadable("123", quality=2))
 
 
+def test_deezer_quality_above_max_is_clamped(mock_deezer_client):
+    """Unit test: quality 3/4 (allowed by CLI) must not index past FLAC."""
+    mock_deezer_client.client.gw.get_track.return_value = {
+        "FILESIZE_FLAC": 25000000,
+        "FILESIZE_MP3_320": 5000000,
+        "FILESIZE_MP3_128": 2000000,
+        "TRACK_TOKEN": "test_token",
+    }
+    mock_deezer_client.client.get_track_url.return_value = "https://test.flac"
+
+    downloadable = arun(mock_deezer_client.get_downloadable("123", quality=4))
+
+    assert downloadable.quality == 2
+
+
 # ===== INTEGRATION TEST =====
 
 
