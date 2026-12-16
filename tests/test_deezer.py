@@ -769,39 +769,47 @@ def test_deezer_podcast_search_and_summaries(mock_deezer_client):
     assert results.results[0].id == "5"
 
 
-def test_deezer_episode_downloadable_uses_episode_token(mock_deezer_client):
-    """Unit test: episodes download via /episode token, never the track/GW path."""
+def test_deezer_episode_downloadable_uses_gw_direct_stream(mock_deezer_client):
+    """Unit test: episodes use GW episode.getData's direct stream URL.
+
+    The public-API episode track_token does not redeem at get_url
+    (empty media); the GW episode data carries the stream URL directly.
+    """
     head_response = Mock()
-    head_response.headers = {"content-length": "12345"}
+    head_response.headers = {"content-length": "12345", "content-type": "audio/mpeg"}
     mock_deezer_client.session = Mock()
     mock_deezer_client.session.head = AsyncMock(return_value=head_response)
-    mock_deezer_client.client.api.api_call.return_value = {
-        **_episode(9),
-        "track_token": "ep_token",
-        "podcast": _episode_show(),
+    mock_deezer_client.client.gw.api_call.return_value = {
+        "EPISODE_ID": 9,
+        "EPISODE_TITLE": "Episode One",
+        "EPISODE_DIRECT_STREAM_URL": "https://audio.example.com/ep.mp3",
+        "DURATION": 300,
     }
-    mock_deezer_client.client.get_track_url.return_value = (
-        "https://cdnt-stream.dzcdn.net/media/1/x/9/ep.mp3"
-    )
 
-    downloadable = arun(mock_deezer_client.get_episode_downloadable("9", quality=1))
+    downloadable = arun(mock_deezer_client.get_episode_downloadable("9", quality=2))
 
     assert downloadable.id == "9"
-    assert downloadable.quality == 1
+    assert downloadable.url == "https://audio.example.com/ep.mp3"
     assert downloadable._size == 12345
-    mock_deezer_client.client.gw.get_track.assert_not_called()
-
-
-def test_deezer_episode_token_rejected_is_non_streamable(mock_deezer_client):
-    """Unit test: a license-bound token rejection fails cleanly, no wrong-song fallback."""
-    mock_deezer_client.client.api.api_call.return_value = {
-        **_episode(9),
-        "track_token": "ep_token",
-        "podcast": _episode_show(),
-    }
-    mock_deezer_client.client.get_track_url.side_effect = deezer.DeezerError(
-        '{"data": [{"errors": [{"code": 2004}]}]}'
+    assert downloadable.extension == "mp3"
+    mock_deezer_client.client.gw.api_call.assert_called_once_with(
+        "episode.getData", {"episode_id": "9"}
     )
+    mock_deezer_client.client.gw.get_track.assert_not_called()
+    mock_deezer_client.client.get_track_url.assert_not_called()
+
+
+def test_deezer_episode_without_direct_stream_is_non_streamable(mock_deezer_client):
+    """Unit test: no direct stream URL fails cleanly, never falls back to songs."""
+    mock_deezer_client.client.gw.api_call.return_value = {"EPISODE_ID": 9}
+
+    with pytest.raises(NonStreamableError, match="episode"):
+        arun(mock_deezer_client.get_episode_downloadable("9", quality=1))
+
+
+def test_deezer_episode_gw_error_is_non_streamable(mock_deezer_client):
+    """Unit test: GW episode fetch failures become NonStreamableError."""
+    mock_deezer_client.client.gw.api_call.side_effect = Exception("gw down")
 
     with pytest.raises(NonStreamableError, match="episode"):
         arun(mock_deezer_client.get_episode_downloadable("9", quality=1))

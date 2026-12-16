@@ -214,66 +214,68 @@ class DeezerClient(Client):
         self, item_id: str, quality: int = 2
     ) -> DeezerDownloadable:
         quality = min(max(quality, 0), self.max_quality)
-        episode = await self.get_episode(item_id)
-        token = episode.get("track_token")
-        if not token:
-            raise NonStreamableError(
-                "Deezer returned no stream token for this episode."
+        try:
+            info = await self._call(
+                self.client.gw.api_call,
+                "episode.getData",
+                {"episode_id": str(item_id)},
             )
-
-        quality_map = [(9, "MP3_128"), (3, "MP3_320"), (1, "FLAC")]
-        target = quality
-        url = None
-        while True:
-            _, format_str = quality_map[target]
-            try:
-                url = await self._call(self.client.get_track_url, token, format_str)
-            except deezer.WrongLicense:
-                if self.config.lower_quality_if_not_available and target > 0:
-                    target -= 1
-                    continue
-                raise NonStreamableError(
-                    "Your subscription does not allow the requested quality "
-                    f"{quality} for this episode."
-                ) from None
-            except deezer.DeezerError as e:
-                raise NonStreamableError(
-                    f"Deezer rejected the episode stream token: {e}"
-                ) from e
-            except requests.RequestException as e:
-                raise NonStreamableError(e) from e
-            if url:
-                break
-            if self.config.lower_quality_if_not_available and target > 0:
-                target -= 1
-                continue
+        except Exception as e:
             raise NonStreamableError(
-                "Deezer returned no download URL for this episode."
+                f"Could not fetch episode stream data for {item_id}: {e}"
+            ) from e
+        if not isinstance(info, dict):
+            raise NonStreamableError(f"Deezer returned no episode data for {item_id}.")
+        url = info.get("EPISODE_DIRECT_STREAM_URL")
+        if not url:
+            raise NonStreamableError(
+                "Deezer returned no direct stream URL for this episode."
             )
 
         size = 0
+        content_type = ""
         try:
             head = await self.session.head(url)
             head.raise_for_status()
             size = int(head.headers.get("content-length") or 0)
+            content_type = head.headers.get("content-type") or ""
         except Exception as e:
             logger.warning(f"Could not determine episode file size: {e}")
 
-        quality_to_size = [0, 0, 0]
-        quality_to_size[target] = size or 1
         dl_info: dict = {
-            "quality": target,
-            "quality_to_size": quality_to_size,
+            "quality": 0,
+            "quality_to_size": [size or 1, 0, 0],
             "id": str(item_id),
             "url": url,
+            "encrypted": False,
         }
 
         async def refresh_url() -> str:
-            fresh = await self.get_episode_downloadable(item_id, target)
+            fresh = await self.get_episode_downloadable(item_id, quality)
             return fresh.url
 
         dl_info["url_refresher"] = refresh_url
-        return DeezerDownloadable(self.session, dl_info)
+        downloadable = DeezerDownloadable(self.session, dl_info)
+        downloadable.extension = self._episode_extension(url, content_type)
+        return downloadable
+
+    @staticmethod
+    def _episode_extension(url: str, content_type: str) -> str:
+        suffix = url.split("?", 1)[0].rsplit(".", 1)[-1].lower()
+        if suffix in ("mp3", "m4a", "ogg", "opus", "flac", "wav"):
+            return suffix
+        if suffix == "mp4":
+            return "m4a"
+        return {
+            "audio/mpeg": "mp3",
+            "audio/mp4": "m4a",
+            "audio/ogg": "ogg",
+            "audio/opus": "opus",
+            "audio/flac": "flac",
+            "audio/x-flac": "flac",
+            "audio/wav": "wav",
+            "audio/x-wav": "wav",
+        }.get(content_type.split(";", 1)[0].strip().lower(), "mp3")
 
     async def get_playlist(self, item_id: str) -> dict:
         pl_metadata, pl_tracks = await asyncio.gather(
