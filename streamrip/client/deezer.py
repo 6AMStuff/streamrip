@@ -135,7 +135,7 @@ class DeezerClient(Client):
                 raise Exception(f"Invalid media type {media_type}")
 
         response = search_function(query, index=offset, limit=limit)  # type: ignore
-        if response["total"] > 0:
+        if response.get("data"):
             return [response]
         return []
 

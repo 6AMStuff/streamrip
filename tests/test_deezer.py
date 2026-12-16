@@ -260,6 +260,13 @@ def test_deezer_no_fallback_when_disabled(mock_deezer_client):
             arun(mock_deezer_client.get_downloadable("123", quality=2))
 
 
+def test_deezer_search_with_total_but_no_data_is_empty(mock_deezer_client):
+    """Unit test: Deezer can return total > 0 with data == []."""
+    mock_deezer_client.client.api.search_track.return_value = {"total": 285, "data": []}
+
+    assert arun(mock_deezer_client.search("track", "daft punk")) == []
+
+
 def test_deezer_metadata_errors_become_non_streamable(mock_deezer_client):
     """Unit test: deezer-py errors (e.g. bad id) must not crash resolve()."""
     mock_deezer_client.client.api.get_album.side_effect = Exception("no data")
