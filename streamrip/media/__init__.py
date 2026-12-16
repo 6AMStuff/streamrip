@@ -9,6 +9,7 @@ from .playlist import (
     PendingPlaylistTrack,
     Playlist,
 )
+from .podcast import PendingPodcast, PendingPodcastTrack, Podcast
 from .track import PendingSingle, PendingTrack, Track
 
 __all__ = [
@@ -23,9 +24,12 @@ __all__ = [
     "PendingLastfmPlaylist",
     "PendingPlaylist",
     "PendingPlaylistTrack",
+    "PendingPodcast",
+    "PendingPodcastTrack",
     "PendingSingle",
     "PendingTrack",
     "Playlist",
+    "Podcast",
     "Track",
     "remove_artwork_tempdirs",
 ]

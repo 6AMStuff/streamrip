@@ -154,11 +154,35 @@ class PendingTrack(Pending):
             return None
 
         served_id = getattr(downloadable, "id", None)
+        cover_path = self.cover_path
         if served_id is not None and str(served_id) != str(self.id):
-            logger.warning(
-                f"Track {self.id} resolved to fallback track {served_id}; "
-                "tags will describe the original album version."
-            )
+            try:
+                fallback_resp = await self.client.get_metadata(served_id, "track")
+                fallback_album = AlbumMetadata.from_track_resp(fallback_resp, source)
+                fallback_meta = TrackMetadata.from_resp(
+                    fallback_album, source, fallback_resp
+                )
+            except Exception as e:
+                logger.error(f"Error building fallback metadata for {served_id}: {e}")
+                return None
+            if fallback_album is None or fallback_meta is None:
+                logger.error(f"Cannot stream fallback track ({served_id}) on {source}")
+                return None
+            meta = fallback_meta
+            try:
+                embed_path, _ = await download_artwork(
+                    self.client.session,
+                    self.folder,
+                    fallback_album.covers,
+                    self.config.session.artwork,
+                    for_playlist=False,
+                )
+                if embed_path:
+                    cover_path = embed_path
+            except Exception as e:
+                logger.warning(
+                    f"Could not download fallback cover for {served_id}: {e}"
+                )
         if source == "deezer":
             meta.apply_downloadable_quality(downloadable.quality)
 
@@ -173,7 +197,7 @@ class PendingTrack(Pending):
             downloadable,
             self.config,
             folder,
-            self.cover_path,
+            cover_path,
             self.db,
         )
 

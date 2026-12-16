@@ -161,3 +161,35 @@ class TestDeezerDynamicURL(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDeezerPodcastURL(unittest.TestCase):
+    def test_show_into_pending_is_podcast(self):
+        import asyncio
+
+        from streamrip.media.podcast import PendingPodcast
+
+        async def run_test():
+            result = parse_url("https://www.deezer.com/us/show/841171282")
+            mock_client = AsyncMock()
+            mock_client.source = "deezer"
+            pending = await result.into_pending(mock_client, AsyncMock(), AsyncMock())
+            self.assertIsInstance(pending, PendingPodcast)
+            self.assertEqual(pending.id, "841171282")
+
+        asyncio.run(run_test())
+
+    def test_episode_into_pending(self):
+        import asyncio
+
+        from streamrip.media.podcast import PendingPodcastTrack
+
+        async def run_test():
+            result = parse_url("https://www.deezer.com/us/episode/979486892")
+            self.assertIsNotNone(result)
+            mock_client = AsyncMock()
+            mock_client.source = "deezer"
+            pending = await result.into_pending(mock_client, AsyncMock(), AsyncMock())
+            self.assertIsInstance(pending, PendingPodcastTrack)
+
+        asyncio.run(run_test())

@@ -24,6 +24,8 @@ from ..media import (
     PendingLabel,
     PendingLastfmPlaylist,
     PendingPlaylist,
+    PendingPodcast,
+    PendingPodcastTrack,
     PendingSingle,
     remove_artwork_tempdirs,
 )
@@ -89,8 +91,9 @@ class Main:
         client = await self.get_logged_in_client(parsed.source)
         try:
             pending = await parsed.into_pending(client, self.config, self.database)
-        except NotImplementedError as e:
+        except Exception as e:
             console.print(f"[red]{e}. Skipping url {url}.")
+            logger.error(f"Error processing url {url}: {e}")
             return
         self.pending.append(pending)
         logger.debug("Added url=%s", url)
@@ -114,6 +117,10 @@ class Main:
             item = PendingPlaylist(id, client, self.config, self.database)
         elif media_type == "label":
             item = PendingLabel(id, client, self.config, self.database)
+        elif media_type in ("podcast", "show"):
+            item = PendingPodcast(id, client, self.config, self.database)
+        elif media_type == "episode":
+            item = PendingPodcastTrack({"id": id}, client, self.config, self.database)
         elif media_type == "artist":
             item = PendingArtist(id, client, self.config, self.database)
         else:

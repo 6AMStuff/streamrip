@@ -113,3 +113,81 @@ def test_album_download_bounds_concurrent_resolves():
 
     assert resolved == 45
     assert peak <= 20
+
+
+def _deezer_track_resp(track_id, title, album_title):
+    return {
+        "id": track_id,
+        "isrc": "X",
+        "title": title,
+        "explicit_lyrics": False,
+        "track_position": 3,
+        "disk_number": 1,
+        "contributors": [{"name": "A", "type": "artist"}],
+        "album": {
+            "id": 100 + track_id,
+            "title": album_title,
+            "release_date": "2020-01-01",
+            "track_total": 9,
+            "tracks": [{"disk_number": 1}],
+            "genres": {"data": []},
+            "contributors": [{"name": "A", "type": "artist"}],
+            "cover_xl": "http://x/xl",
+            "cover_big": "http://x/b",
+            "cover_medium": "http://x/m",
+            "cover_small": "http://x/s",
+        },
+    }
+
+
+class _FakeDownloadable:
+    def __init__(self, id, quality):
+        self.id = id
+        self.quality = quality
+        self.extension = "mp3"
+        self.url = "https://example.com/song.mp3"
+        self.source = "deezer"
+
+
+class _FallbackClient:
+    source = "deezer"
+    session = Mock()
+
+    async def get_metadata(self, item_id, media_type):
+        if str(item_id) == "456":
+            return _deezer_track_resp(456, "Fallback Song", "Fallback Album")
+        return _deezer_track_resp(1, "Original Song", "Original Album")
+
+    async def get_downloadable(self, item_id, quality):
+        return _FakeDownloadable("456", quality=1)
+
+
+def test_pending_track_rebuilds_metadata_for_fallback(tmp_path):
+    """Album-context tracks served from FALLBACK get the fallback's metadata."""
+    from streamrip.media.track import PendingTrack
+    from streamrip.metadata import AlbumMetadata
+
+    cfg = Config.defaults()
+    cfg.session.downloads.folder = str(tmp_path)
+    cfg.session.artwork.embed = False
+    cfg.session.artwork.save_artwork = False
+    album = AlbumMetadata.from_track_resp(
+        _deezer_track_resp(1, "Original Song", "Original Album"), "deezer"
+    )
+    pending = PendingTrack(
+        "1",
+        album=album,
+        client=_FallbackClient(),
+        config=cfg,
+        folder=str(tmp_path),
+        db=db.Database(db.Dummy(), db.Dummy()),
+        cover_path=None,
+    )
+
+    track = arun(pending.resolve())
+
+    assert track is not None
+    assert track.meta.title == "Fallback Song"
+    assert track.meta.album.album == "Fallback Album"
+    assert track.meta.info.quality == 1
+    assert track.folder == str(tmp_path)

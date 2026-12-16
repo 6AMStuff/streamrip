@@ -13,12 +13,14 @@ from ..media import (
     PendingArtist,
     PendingLabel,
     PendingPlaylist,
+    PendingPodcast,
+    PendingPodcastTrack,
     PendingSingle,
 )
 
 logger = logging.getLogger("streamrip")
 URL_REGEX = re.compile(
-    r"https?://(?:www|open|play|listen)?\.?(qobuz|tidal|deezer)\.com?(?:(?:/(album|artist|track|playlist|video|label|show|podcast))|(?:\/[-\w]+?))+\/([-\w]+)",
+    r"https?://(?:www|open|play|listen)?\.?(qobuz|tidal|deezer)\.com?(?:(?:/(album|artist|track|playlist|video|label|show|podcast|episode))|(?:\/[-\w]+?))+\/([-\w]+)",
 )
 SOUNDCLOUD_URL_REGEX = re.compile(r"https://soundcloud.com/[-\w:/]+")
 LASTFM_URL_REGEX = re.compile(r"https://www.last.fm/user/\w+/playlists/\w+")
@@ -83,6 +85,10 @@ class GenericURL(URL):
             return PendingArtist(item_id, client, config, db)
         elif media_type == "label":
             return PendingLabel(item_id, client, config, db)
+        elif media_type in ("show", "podcast"):
+            return PendingPodcast(item_id, client, config, db)
+        elif media_type == "episode":
+            return PendingPodcastTrack({"id": item_id}, client, config, db)
         raise NotImplementedError(
             f"Unsupported media type {media_type!r} for source {source!r}"
         )
@@ -136,7 +142,7 @@ class QobuzInterpreterURL(URL):
 
 class DeezerDynamicURL(URL):
     standard_link_re = re.compile(
-        r"https://www\.deezer\.com/[a-z]{2}/(album|artist|playlist|track)/(\d+)"
+        r"https://www\.deezer\.com/[a-z]{2}/(album|artist|playlist|track|show|podcast|episode)/(\d+)"
     )
     dynamic_link_re = re.compile(r"https://(?:link\.deezer\.com/s|dzr\.page\.link)/\w+")
 
@@ -166,6 +172,10 @@ class DeezerDynamicURL(URL):
             return PendingArtist(item_id, client, config, db)
         elif media_type == "label":
             return PendingLabel(item_id, client, config, db)
+        elif media_type in ("show", "podcast"):
+            return PendingPodcast(item_id, client, config, db)
+        elif media_type == "episode":
+            return PendingPodcastTrack({"id": item_id}, client, config, db)
         raise NotImplementedError(
             f"Unsupported media type {media_type!r} for source 'deezer'"
         )
