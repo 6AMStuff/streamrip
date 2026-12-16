@@ -109,6 +109,78 @@ def test_deezer_fallback_to_lowest_available_quality(mock_deezer_client):
         assert downloadable.quality == 0
 
 
+def test_deezer_no_url_raises_instead_of_building_legacy_cdn_url(mock_deezer_client):
+    """Unit test: no URL raises instead of building a retired-CDN URL."""
+    mock_track_info = {
+        "FILESIZE_FLAC": 25000000,
+        "FILESIZE_MP3_320": 5000000,
+        "FILESIZE_MP3_128": 2000000,
+        "TRACK_TOKEN": "test_token",
+        "MD5_ORIGIN": "abc123def456abc123def456abc12345",
+        "MEDIA_VERSION": "1",
+    }
+
+    mock_deezer_client.client.gw.get_track.return_value = mock_track_info
+    mock_deezer_client.client.get_track_url.return_value = None
+
+    with patch.object(mock_deezer_client, "get_session"):
+        with pytest.raises(NonStreamableError) as excinfo:
+            arun(mock_deezer_client.get_downloadable("123", quality=2))
+
+    assert "legacy CDN" in str(excinfo.value)
+    assert "e-cdns-proxy" not in str(excinfo.value)
+
+
+def test_deezer_no_url_follows_fallback_track(mock_deezer_client):
+    """Unit test: a delisted track is recovered through FALLBACK.SNG_ID."""
+
+    def gw_get_track(track_id):
+        if track_id == "123":
+            return {
+                "FILESIZE_FLAC": 0,
+                "FILESIZE_MP3_320": 0,
+                "FILESIZE_MP3_128": 0,
+                "TRACK_TOKEN": "token_123",
+                "FALLBACK": {"SNG_ID": "456"},
+            }
+        return {
+            "FILESIZE_FLAC": 25000000,
+            "FILESIZE_MP3_320": 5000000,
+            "FILESIZE_MP3_128": 2000000,
+            "TRACK_TOKEN": "token_456",
+        }
+
+    mock_deezer_client.client.gw.get_track.side_effect = gw_get_track
+    mock_deezer_client.client.get_track_url.side_effect = lambda token, fmt: (
+        None if token == "token_123" else "https://test.flac"
+    )
+
+    with patch.object(mock_deezer_client, "get_session"):
+        downloadable = arun(mock_deezer_client.get_downloadable("123", quality=2))
+
+    # id must follow the served track (it derives the Blowfish key).
+    assert downloadable.id == "456"
+    assert downloadable.quality == 2
+
+
+def test_deezer_fallback_is_not_followed_twice(mock_deezer_client):
+    """Unit test: a dead fallback raises instead of recursing again."""
+    mock_deezer_client.client.gw.get_track.return_value = {
+        "FILESIZE_FLAC": 25000000,
+        "FILESIZE_MP3_320": 5000000,
+        "FILESIZE_MP3_128": 2000000,
+        "TRACK_TOKEN": "test_token",
+        "FALLBACK": {"SNG_ID": "456"},
+    }
+    mock_deezer_client.client.get_track_url.return_value = None
+
+    with patch.object(mock_deezer_client, "get_session"):
+        with pytest.raises(NonStreamableError, match="delisted"):
+            arun(mock_deezer_client.get_downloadable("123", quality=2))
+
+    assert mock_deezer_client.client.gw.get_track.call_count == 2
+
+
 def test_deezer_no_fallback_when_disabled(mock_deezer_client):
     """Unit test: no fallback when lower_quality_if_not_available is False"""
     # Disable fallback
