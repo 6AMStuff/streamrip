@@ -85,9 +85,9 @@ class GenericURL(URL):
             return PendingArtist(item_id, client, config, db)
         elif media_type == "label":
             return PendingLabel(item_id, client, config, db)
-        elif media_type in ("show", "podcast"):
+        elif media_type in ("show", "podcast") and source == "deezer":
             return PendingPodcast(item_id, client, config, db)
-        elif media_type == "episode":
+        elif media_type == "episode" and source == "deezer":
             return PendingPodcastTrack({"id": item_id}, client, config, db)
         raise NotImplementedError(
             f"Unsupported media type {media_type!r} for source {source!r}"

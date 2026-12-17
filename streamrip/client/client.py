@@ -7,6 +7,7 @@ from abc import ABC, abstractmethod
 import aiolimiter
 import httpx2
 
+from ..exceptions import NonStreamableError
 from ..utils.http_client import create_client
 from .downloadable import Downloadable
 
@@ -46,10 +47,10 @@ class Client(ABC):
         raise NotImplementedError
 
     async def get_episode(self, item: str) -> dict:
-        raise NotImplementedError(f"{self.source} does not support podcast episodes")
+        raise NonStreamableError(f"{self.source} does not support podcast episodes")
 
     async def get_episode_downloadable(self, item: str, quality: int) -> Downloadable:
-        raise NotImplementedError(f"{self.source} does not support podcast episodes")
+        raise NonStreamableError(f"{self.source} does not support podcast episodes")
 
     @staticmethod
     def get_rate_limiter(

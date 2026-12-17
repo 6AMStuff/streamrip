@@ -179,6 +179,18 @@ class TestDeezerPodcastURL(unittest.TestCase):
 
         asyncio.run(run_test())
 
+    def test_non_deezer_show_url_is_unsupported(self):
+        import asyncio
+
+        async def run_test():
+            result = parse_url("https://www.qobuz.com/us-en/show/12345")
+            mock_client = AsyncMock()
+            mock_client.source = "qobuz"
+            with self.assertRaises(NotImplementedError):
+                await result.into_pending(mock_client, AsyncMock(), AsyncMock())
+
+        asyncio.run(run_test())
+
     def test_episode_into_pending(self):
         import asyncio
 
