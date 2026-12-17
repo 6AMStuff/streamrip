@@ -91,3 +91,8 @@ version_files = [
     "tests/test_config.toml",
     "tests/test_config.py",
 ]
+
+[tool.pyrefly]
+preset = "basic"
+search-path = ["tests"]
+ignore-missing-imports = ["pick"]
