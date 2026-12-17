@@ -22,6 +22,18 @@ T = TypeVar("T")
 
 CALL_TIMEOUT_S = 30
 
+UPSTREAM_ERRORS = (
+    deezer.DeezerError,
+    requests.RequestException,
+    TimeoutError,
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    AttributeError,
+    IndexError,
+)
+
 
 class DeezerClient(Client):
     """Client to handle deezer API. Does not do rate limiting.
@@ -54,8 +66,16 @@ class DeezerClient(Client):
         timeout_s: float = CALL_TIMEOUT_S,
         **kwargs: Any,
     ) -> T:
-        async with asyncio.timeout(timeout_s):
-            return await asyncio.to_thread(fn, *args, **kwargs)
+        try:
+            async with asyncio.timeout(timeout_s):
+                return await asyncio.to_thread(fn, *args, **kwargs)
+        except TimeoutError:
+            logger.warning(
+                "Deezer API call timed out after %ss; "
+                "the underlying thread may still be running.",
+                timeout_s,
+            )
+            raise
 
     async def login(self):
         # Used for track downloads
@@ -90,7 +110,7 @@ class DeezerClient(Client):
             return await getter(item_id)
         except NonStreamableError:
             raise
-        except Exception as e:
+        except UPSTREAM_ERRORS as e:
             raise NonStreamableError(e) from e
 
     async def _paginated(self, fetch, item_id: str) -> list:
@@ -137,7 +157,7 @@ class DeezerClient(Client):
     async def get_track(self, item_id: str) -> dict:
         try:
             item = await self._call(self.client.api.get_track, item_id)
-        except Exception as e:
+        except UPSTREAM_ERRORS as e:
             raise NonStreamableError(e) from e
 
         album = item.get("album") if isinstance(item, dict) else None
@@ -189,7 +209,7 @@ class DeezerClient(Client):
     async def get_podcast(self, item_id: str) -> dict:
         try:
             show = await self._call(self.client.api.api_call, f"podcast/{item_id}")
-        except Exception as e:
+        except UPSTREAM_ERRORS as e:
             raise NonStreamableError(e) from e
         if not isinstance(show, dict) or "id" not in show:
             raise NonStreamableError(f"No podcast data for {item_id}")
@@ -204,7 +224,7 @@ class DeezerClient(Client):
     async def get_episode(self, item_id: str) -> dict:
         try:
             episode = await self._call(self.client.api.api_call, f"episode/{item_id}")
-        except Exception as e:
+        except UPSTREAM_ERRORS as e:
             raise NonStreamableError(e) from e
         if not isinstance(episode, dict) or "id" not in episode:
             raise NonStreamableError(f"No episode data for {item_id}")
@@ -220,7 +240,7 @@ class DeezerClient(Client):
                 "episode.getData",
                 {"episode_id": str(item_id)},
             )
-        except Exception as e:
+        except UPSTREAM_ERRORS as e:
             raise NonStreamableError(
                 f"Could not fetch episode stream data for {item_id}: {e}"
             ) from e
@@ -301,7 +321,7 @@ class DeezerClient(Client):
             return await self._search(media_type, query, limit=limit, offset=offset)
         except NonStreamableError:
             raise
-        except Exception as e:
+        except UPSTREAM_ERRORS as e:
             raise NonStreamableError(e) from e
 
     async def _search(
@@ -397,7 +417,7 @@ class DeezerClient(Client):
 
         try:
             track_info = await self._call(self.client.gw.get_track, item_id)
-        except Exception as e:
+        except UPSTREAM_ERRORS as e:
             raise NonStreamableError(e) from e
         if not isinstance(track_info, dict):
             raise NonStreamableError(f"Deezer returned no track data for {item_id}.")

@@ -266,7 +266,9 @@ def test_deezer_no_fallback_when_disabled(mock_deezer_client):
 
 def test_deezer_gw_error_becomes_non_streamable(mock_deezer_client):
     """Unit test: a GW error for a bad track id must not crash resolve()."""
-    mock_deezer_client.client.gw.get_track.side_effect = Exception("No song data")
+    mock_deezer_client.client.gw.get_track.side_effect = requests.ConnectionError(
+        "No song data"
+    )
 
     with pytest.raises(NonStreamableError):
         arun(mock_deezer_client.get_downloadable("999999999", quality=2))
@@ -335,9 +337,15 @@ def test_deezer_search_with_total_but_no_data_is_empty(mock_deezer_client):
 
 def test_deezer_metadata_errors_become_non_streamable(mock_deezer_client):
     """Unit test: deezer-py errors (e.g. bad id) must not crash resolve()."""
-    mock_deezer_client.client.api.get_album.side_effect = Exception("no data")
-    mock_deezer_client.client.api.get_playlist.side_effect = Exception("no data")
-    mock_deezer_client.client.api.get_artist.side_effect = Exception("no data")
+    mock_deezer_client.client.api.get_album.side_effect = requests.ConnectionError(
+        "no data"
+    )
+    mock_deezer_client.client.api.get_playlist.side_effect = requests.ConnectionError(
+        "no data"
+    )
+    mock_deezer_client.client.api.get_artist.side_effect = requests.ConnectionError(
+        "no data"
+    )
 
     for media_type in ("album", "playlist", "artist"):
         with pytest.raises(NonStreamableError):
@@ -387,6 +395,40 @@ def test_deezer_plain_download_makes_one_request(tmp_path):
 
     assert len(requests_seen) == 1
     assert open(path, "rb").read() == content
+
+
+def test_deezer_small_plain_download_roundtrips(tmp_path):
+    content = bytes(i % 251 for i in range(5000))
+    requests_seen = []
+    dl = _downloadable_with_content(
+        "https://example.com/song.mp3", content, requests_seen
+    )
+    path = str(tmp_path / "song.mp3")
+
+    arun(dl._download(path, lambda n: None))
+
+    assert len(requests_seen) == 1
+    assert open(path, "rb").read() == content
+
+
+def test_deezer_small_html_error_body_is_rejected(tmp_path):
+    dl = _downloadable_with_content(
+        "https://example.com/song.mp3", b"<html>404 not found</html>", []
+    )
+
+    with pytest.raises(NonStreamableError, match="File not found"):
+        arun(dl._download(str(tmp_path / "song.mp3"), lambda n: None))
+
+
+def test_deezer_small_json_error_body_is_rejected(tmp_path):
+    dl = _downloadable_with_content(
+        "https://example.com/song.mp3",
+        b'{"error": 123, "message": "track unavailable"}',
+        [],
+    )
+
+    with pytest.raises(NonStreamableError, match="track unavailable"):
+        arun(dl._download(str(tmp_path / "song.mp3"), lambda n: None))
 
 
 def test_deezer_encrypted_download_roundtrips(tmp_path):
@@ -687,6 +729,17 @@ def test_deezer_downloadable_refreshes_expired_url(tmp_path):
     assert open(path, "rb").read() == content
 
 
+def test_deezer_call_timeout_raises_instead_of_hanging(mock_deezer_client):
+    import time
+
+    def wedged(item_id):
+        time.sleep(2)
+        return {}
+
+    with pytest.raises(TimeoutError):
+        arun(mock_deezer_client._call(wedged, "1", timeout_s=0.1))
+
+
 # ===== INTEGRATION TEST =====
 
 
@@ -809,7 +862,9 @@ def test_deezer_episode_without_direct_stream_is_non_streamable(mock_deezer_clie
 
 def test_deezer_episode_gw_error_is_non_streamable(mock_deezer_client):
     """Unit test: GW episode fetch failures become NonStreamableError."""
-    mock_deezer_client.client.gw.api_call.side_effect = Exception("gw down")
+    mock_deezer_client.client.gw.api_call.side_effect = requests.ConnectionError(
+        "gw down"
+    )
 
     with pytest.raises(NonStreamableError, match="episode"):
         arun(mock_deezer_client.get_episode_downloadable("9", quality=1))

@@ -172,18 +172,17 @@ class DeezerDownloadable(Downloadable):
         async with self.session.stream("GET", self.url, follow_redirects=True) as resp:
             resp.raise_for_status()
             self._size = int(resp.headers.get("Content-Length") or self._size or 0)
+            small_body: bytes | None = None
             if self._size < 20000 and not self.url.endswith(".jpg"):
-                try:
-                    await resp.aread()
-                    info = resp.json()
-                    try:
-                        # Usually happens with deezloader downloads
-                        raise NonStreamableError(f"{info['error']} - {info['message']}")
-                    except KeyError:
-                        raise NonStreamableError(info)
+                small_body = await resp.aread()
+                self._raise_for_small_error_body(small_body)
 
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    pass
+            async def chunks():
+                if small_body is not None:
+                    yield small_body
+                else:
+                    async for data in resp.aiter_bytes():
+                        yield data
 
             encrypted = (
                 self._encrypted
@@ -193,7 +192,7 @@ class DeezerDownloadable(Downloadable):
             async with aiofiles.open(path, "wb") as audio:
                 if not encrypted:
                     logger.debug(f"Deezer file at {self.url} not encrypted.")
-                    async for data in resp.aiter_bytes():
+                    async for data in chunks():
                         await audio.write(data)
                         callback(len(data))
                 else:
@@ -205,7 +204,7 @@ class DeezerDownloadable(Downloadable):
                         blowfish_key,
                     )
                     buf = bytearray()
-                    async for data in resp.aiter_bytes():
+                    async for data in chunks():
                         buf += data
                         callback(len(data))
                         while len(buf) >= 6144:
@@ -222,6 +221,22 @@ class DeezerDownloadable(Downloadable):
                         )
                     elif buf:
                         await audio.write(bytes(buf))
+
+    @staticmethod
+    def _raise_for_small_error_body(body: bytes) -> None:
+        if not body:
+            raise NonStreamableError("File not found.")
+        try:
+            info = json.loads(body)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            if body.lstrip()[:1] == b"<":
+                raise NonStreamableError("File not found.") from None
+            return
+        if isinstance(info, dict) and "error" in info:
+            raise NonStreamableError(
+                f"{info['error']} - {info.get('message', '')}"
+            ) from None
+        raise NonStreamableError(info) from None
 
     @staticmethod
     def _decrypt_chunk(key, data):
