@@ -2,6 +2,12 @@ from abc import ABC, abstractmethod
 
 
 class Media(ABC):
+    @staticmethod
+    def batch(iterable, n=1):
+        total = len(iterable)
+        for ndx in range(0, total, n):
+            yield iterable[ndx : min(ndx + n, total)]
+
     async def rip(self):
         await self.preprocess()
         await self.download()

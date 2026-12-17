@@ -53,12 +53,6 @@ class Album(Media):
                 if isinstance(result, Exception):
                     logger.error(f"Album track processing error: {result}")
 
-    @staticmethod
-    def batch(iterable, n=1):
-        total = len(iterable)
-        for ndx in range(0, total, n):
-            yield iterable[ndx : min(ndx + n, total)]
-
     async def postprocess(self):
         progress.remove_title(self.meta.album)
 

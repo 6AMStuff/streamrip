@@ -27,7 +27,7 @@ from ..metadata import (
 from ..utils.http_client import create_client
 from .artwork import download_artwork
 from .media import Media, Pending
-from .track import Track
+from .track import Track, build_fallback_metadata, served_fallback_id
 
 logger = logging.getLogger("streamrip")
 
@@ -84,28 +84,15 @@ class PendingPlaylistTrack(Pending):
             self.db.set_failed(self.client.source, "track", self.id)
             return None
 
-        served_id = getattr(downloadable, "id", None)
-        if served_id is not None and str(served_id) != str(self.id):
-            try:
-                fallback_resp = await self.client.get_metadata(served_id, "track")
-                fallback_album = AlbumMetadata.from_track_resp(
-                    fallback_resp, self.client.source
-                )
-                fallback_meta = TrackMetadata.from_resp(
-                    fallback_album, self.client.source, fallback_resp
-                )
-            except Exception as e:
-                logger.error(f"Error building fallback metadata for {served_id}: {e}")
+        served_id = served_fallback_id(downloadable, self.id)
+        if served_id is not None:
+            built = await build_fallback_metadata(
+                self.client, served_id, self.client.source
+            )
+            if built is None:
                 self.db.set_failed(self.client.source, "track", self.id)
                 return None
-            if fallback_album is None or fallback_meta is None:
-                self.db.set_failed(self.client.source, "track", self.id)
-                logger.error(
-                    f"Cannot stream fallback track ({served_id}) "
-                    f"on {self.client.source}"
-                )
-                return None
-            album, meta = fallback_album, fallback_meta
+            album, meta = built
             if c.renumber_playlist_tracks:
                 meta.tracknumber = self.position
             if c.set_playlist_to_album:
@@ -171,12 +158,6 @@ class Playlist(Media):
             for result in results:
                 if isinstance(result, Exception):
                     logger.error(f"Batch processing error: {result}")
-
-    @staticmethod
-    def batch(iterable, n=1):
-        total = len(iterable)
-        for ndx in range(0, total, n):
-            yield iterable[ndx : min(ndx + n, total)]
 
 
 @dataclass(slots=True)

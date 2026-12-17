@@ -48,12 +48,6 @@ class Label(Media):
     async def postprocess(self):
         pass
 
-    @staticmethod
-    def batch(iterable, n=1):
-        total = len(iterable)
-        for ndx in range(0, total, n):
-            yield iterable[ndx : min(ndx + n, total)]
-
 
 @dataclass(slots=True)
 class PendingLabel(Pending):

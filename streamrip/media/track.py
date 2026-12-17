@@ -17,6 +17,29 @@ from .semaphore import global_download_semaphore
 logger = logging.getLogger("streamrip")
 
 
+def served_fallback_id(downloadable: Downloadable, requested_id: str) -> str | None:
+    served_id = getattr(downloadable, "id", None)
+    if served_id is not None and str(served_id) != str(requested_id):
+        return str(served_id)
+    return None
+
+
+async def build_fallback_metadata(
+    client: Client, served_id: str, source: str
+) -> tuple[AlbumMetadata, TrackMetadata] | None:
+    try:
+        resp = await client.get_metadata(served_id, "track")
+        album = AlbumMetadata.from_track_resp(resp, source)
+        meta = TrackMetadata.from_resp(album, source, resp) if album else None
+    except Exception as e:
+        logger.error(f"Error building fallback metadata for {served_id}: {e}")
+        return None
+    if album is None or meta is None:
+        logger.error(f"Cannot stream fallback track ({served_id}) on {source}")
+        return None
+    return album, meta
+
+
 @dataclass(slots=True)
 class Track(Media):
     meta: TrackMetadata
@@ -153,22 +176,13 @@ class PendingTrack(Pending):
             )
             return None
 
-        served_id = getattr(downloadable, "id", None)
+        served_id = served_fallback_id(downloadable, self.id)
         cover_path = self.cover_path
-        if served_id is not None and str(served_id) != str(self.id):
-            try:
-                fallback_resp = await self.client.get_metadata(served_id, "track")
-                fallback_album = AlbumMetadata.from_track_resp(fallback_resp, source)
-                fallback_meta = TrackMetadata.from_resp(
-                    fallback_album, source, fallback_resp
-                )
-            except Exception as e:
-                logger.error(f"Error building fallback metadata for {served_id}: {e}")
+        if served_id is not None:
+            built = await build_fallback_metadata(self.client, served_id, source)
+            if built is None:
                 return None
-            if fallback_album is None or fallback_meta is None:
-                logger.error(f"Cannot stream fallback track ({served_id}) on {source}")
-                return None
-            meta = fallback_meta
+            fallback_album, meta = built
             try:
                 embed_path, _ = await download_artwork(
                     self.client.session,
@@ -266,28 +280,15 @@ class PendingSingle(Pending):
             self.db.set_failed(self.client.source, "track", self.id)
             return None
 
-        served_id = getattr(downloadable, "id", None)
-        if served_id is not None and str(served_id) != str(self.id):
-            try:
-                fallback_resp = await self.client.get_metadata(served_id, "track")
-                fallback_album = AlbumMetadata.from_track_resp(
-                    fallback_resp, self.client.source
-                )
-                fallback_meta = TrackMetadata.from_resp(
-                    fallback_album, self.client.source, fallback_resp
-                )
-            except Exception as e:
-                logger.error(f"Error building fallback metadata for {served_id}: {e}")
+        served_id = served_fallback_id(downloadable, self.id)
+        if served_id is not None:
+            built = await build_fallback_metadata(
+                self.client, served_id, self.client.source
+            )
+            if built is None:
                 self.db.set_failed(self.client.source, "track", self.id)
                 return None
-            if fallback_album is None or fallback_meta is None:
-                self.db.set_failed(self.client.source, "track", self.id)
-                logger.error(
-                    f"Cannot stream fallback track ({served_id}) "
-                    f"on {self.client.source}"
-                )
-                return None
-            album, meta = fallback_album, fallback_meta
+            album, meta = built
 
         if self.client.source == "deezer":
             meta.apply_downloadable_quality(downloadable.quality)

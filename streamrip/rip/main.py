@@ -217,18 +217,24 @@ class Main:
                 f"Download completed with {failed_items} failed items out of {total_items} total items."
             )
 
-    async def search_interactive(self, source: str, media_type: str, query: str):
+    async def _search_results(
+        self, source: str, media_type: str, query: str, limit: int
+    ) -> SearchResults | None:
         client = await self.get_search_client(source)
-
         try:
             with console.status(f"[bold]Searching {source}", spinner="dots"):
-                pages = await client.search(media_type, query, limit=100)
+                pages = await client.search(media_type, query, limit=limit)
                 if len(pages) == 0:
                     console.print(f"[red]No search results found for query {query}")
-                    return
-                search_results = SearchResults.from_pages(source, media_type, pages)
+                    return None
+                return SearchResults.from_pages(source, media_type, pages)
         except (NonStreamableError, ValueError) as e:
             console.print(f"[red]{e}")
+            return None
+
+    async def search_interactive(self, source: str, media_type: str, query: str):
+        search_results = await self._search_results(source, media_type, query, 100)
+        if search_results is None:
             return
 
         if platform.system() == "Windows":  # simple term menu not supported for windows
@@ -274,18 +280,8 @@ class Main:
                 )
 
     async def search_take_first(self, source: str, media_type: str, query: str):
-        client = await self.get_search_client(source)
-        try:
-            with console.status(f"[bold]Searching {source}", spinner="dots"):
-                pages = await client.search(media_type, query, limit=1)
-
-            if len(pages) == 0:
-                console.print(f"[red]No search results found for query {query}")
-                return
-
-            search_results = SearchResults.from_pages(source, media_type, pages)
-        except (NonStreamableError, ValueError) as e:
-            console.print(f"[red]{e}")
+        search_results = await self._search_results(source, media_type, query, 1)
+        if search_results is None:
             return
         assert len(search_results.results) > 0
         first = search_results.results[0]
@@ -299,18 +295,8 @@ class Main:
         filepath: str,
         limit: int,
     ):
-        client = await self.get_search_client(source)
-        try:
-            with console.status(f"[bold]Searching {source}", spinner="dots"):
-                pages = await client.search(media_type, query, limit=limit)
-
-            if len(pages) == 0:
-                console.print(f"[red]No search results found for query {query}")
-                return
-
-            search_results = SearchResults.from_pages(source, media_type, pages)
-        except (NonStreamableError, ValueError) as e:
-            console.print(f"[red]{e}")
+        search_results = await self._search_results(source, media_type, query, limit)
+        if search_results is None:
             return
         file_contents = json.dumps(search_results.as_list(source), indent=4)
         async with aiofiles.open(filepath, "w") as f:
